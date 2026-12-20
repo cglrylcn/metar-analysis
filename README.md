@@ -22,7 +22,7 @@ Uygulama harici hiçbir `npm` kütüphanesine ihtiyaç duymaz. Yalnızca Node.js
 ```bash
 # Repoyu klonlayın veya indirin
 git clone https://github.com/kullaniciadi/metar-wind-forecast.git
-cd metar-wind-forecast
+cd metar-analysis
 
 # Sunucuyu başlatın
 node server.js
@@ -55,11 +55,18 @@ Uygulamayı herkesin girebileceği bir web sitesi olarak paylaşmak için en pra
 
 ```
 ├── index.html       # Tek sayfa modern arayüz (CSS, Canvas, İstemci Mantığı)
-├── server.js        # Saf Node.js HTTP sunucusu ve METAR/Pist API proxy'si
+├── server.js        # Node.js HTTP sunucusu: METAR/Pist API (doğrulama, önbellek, hız sınırı)
 ├── runways.csv      # Dünya genelinde 40.923 havalimanının pist veritabanı
 ├── package.json     # Proje meta bilgisi ve start scripti
+├── TODO.md          # Geliştirme yol haritası
+├── LICENSE          # MIT lisansı
 └── README.md        # Dokümantasyon
 ```
+
+---
+
+## 🌍 Rüzgar Birimleri
+METAR/TAF içindeki `KT`, `MPS` (örn. Rusya – UUWW) ve `KMH` birimleri otomatik olarak knot'a çevrilir.
 
 ---
 

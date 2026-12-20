@@ -21,11 +21,11 @@ Bu dosya, sistemin rüzgar tahmin doğruluğunu ve meteorolojik güvenilirliğin
 
 ### [x] Madde 2: TAF (Terminal Sahası Tahmini) Matematiksel Harmanlama (Ensemble Blend)
 - **Açıklama:** TAF raporları havalimanı meteoroloji ofisi tarafından radar, uydu ve sayısal modellerle hazırlanır. Sistem, hedef saat için geçerli olan TAF rüzgarını (`Ana Tahmin`, `FM`, `BECMG` veya `TEMPO` bloklarından) matematiksel olarak ayrıştırır.
-- **Uygulanan Yöntem:** 72 saatlik istatistiksel METAR regresyonu (%45) ile TAF öngörüsü (%55) dairesel ağırlıklı ortalama (circular mean) formülüyle birleştirilerek hibrit bir tahmin üretilir.
+- **Uygulanan Yöntem:** 72 saatlik istatistiksel METAR regresyonu (%40) ile TAF öngörüsü (%60) dairesel ağırlıklı ortalama (circular mean) formülüyle birleştirilerek hibrit bir tahmin üretilir.
 
 ### [x] Madde 3: Barometrik Basınç Eğilimi (QNH $dP/dt$)
 - **Açıklama:** METAR bültenlerindeki `Qxxxx` (hPa) ve `Axxxx` (inHg) basınç verileri son 3-6 saat boyunca taranarak barometrik basınç değişim hızı ($dP/dt$) hesaplanır.
-- **Uygulanan Yöntem:** Basınçta hızlı bir düşüş ($<-1.5\text{ hPa} / 3\text{s}$) tespit edilirse, yaklaşan alçak basınç/cephesel gradyan nedeniyle rüzgar hızı çarpanı $+%5-15$ artırılır ve hamle (gust) olasılığı uyarısı verilir.
+- **Uygulanan Yöntem:** Basınçta hızlı bir düşüş ($<-1.5\text{ hPa} / 3\text{h}$) tespit edilirse, yaklaşan alçak basınç/cephesel gradyan nedeniyle rüzgar hızı çarpanı $+%5-15$ artırılır ve hamle (gust) olasılığı uyarısı verilir.
 
 ### [x] Madde 4: Sıcaklık & Çiy Noktası ($T - T_d$) Termal Karışım
 - **Açıklama:** METAR'daki sıcaklık ve çiy noktası yayılımı (spread: $T - T_d$) atmosferin sınır tabakasındaki dikey kararlılığı gösterir.

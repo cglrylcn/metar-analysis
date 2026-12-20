@@ -542,11 +542,21 @@ async function fetchMetar(airport) {
   return text;
 }
 
+// ── Rüzgar birimi dönüştürücü (KT / MPS / KMH → knot) ──
+// Rusya/BDT (örn. UUWW) MPS, bazı ülkeler KMH kullanır.
+function toKt(value, unit) {
+  const v = parseInt(value);
+  if (unit === 'MPS') return Math.round(v * 1.94384);
+  if (unit === 'KMH') return Math.round(v / 1.852);
+  return v;
+}
+
 // ── METAR Wind Parser ──
 function parseMetarWind(metar) {
-  const m = metar.match(/\b(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?KT\b/);
+  const m = metar.match(/\b(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS|KMH)\b/);
   if (!m) return null;
-  const wind = { dir: null, speed: parseInt(m[2]), gust: m[4] ? parseInt(m[4]) : null, vrb: false, varMin: null, varMax: null, raw: m[0] };
+  const unit = m[5];
+  const wind = { dir: null, speed: toKt(m[2], unit), gust: m[4] ? toKt(m[4], unit) : null, vrb: false, varMin: null, varMax: null, raw: m[0] };
   if (m[1] === 'VRB') wind.vrb = true;
   else wind.dir = parseInt(m[1]);
   const v = metar.match(/\b(\d{3})V(\d{3})\b/);
@@ -594,27 +604,27 @@ function parseTafWindAtHour(tafText, targetHour) {
   const raw = tafText.split('\n').map(l => l.trim()).filter(Boolean).join(' ');
   
   let baseWind = null;
-  const baseMatch = raw.match(/\b\d{4}\/\d{4}\s+(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?KT\b/);
+  const baseMatch = raw.match(/\b\d{4}\/\d{4}\s+(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS|KMH)\b/);
   if (baseMatch) {
     baseWind = {
       dir: baseMatch[1] === 'VRB' ? null : parseInt(baseMatch[1]),
-      speed: parseInt(baseMatch[2]),
-      gust: baseMatch[4] ? parseInt(baseMatch[4]) : null,
+      speed: toKt(baseMatch[2], baseMatch[5]),
+      gust: baseMatch[4] ? toKt(baseMatch[4], baseMatch[5]) : null,
       vrb: baseMatch[1] === 'VRB',
       source: 'TAF Ana Grubu'
     };
   }
 
   // Check FM (From) groups e.g. FM200600 05012KT
-  const fmMatches = [...raw.matchAll(/\bFM(\d{2})(\d{2})(\d{2})\s+.*?(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?KT\b/g)];
+  const fmMatches = [...raw.matchAll(/\bFM(\d{2})(\d{2})(\d{2})\s+.*?(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS|KMH)\b/g)];
   let matchedFm = null;
   for (const fm of fmMatches) {
     const fmHour = parseInt(fm[2]);
     if (targetHour >= fmHour) {
       matchedFm = {
         dir: fm[4] === 'VRB' ? null : parseInt(fm[4]),
-        speed: parseInt(fm[5]),
-        gust: fm[7] ? parseInt(fm[7]) : null,
+        speed: toKt(fm[5], fm[8]),
+        gust: fm[7] ? toKt(fm[7], fm[8]) : null,
         vrb: fm[4] === 'VRB',
         source: `TAF FM${fm[2]}Z`
       };
@@ -622,15 +632,15 @@ function parseTafWindAtHour(tafText, targetHour) {
   }
 
   // Check BECMG (Becoming) groups e.g. BECMG 2008/2010 03010KT
-  const becmgMatches = [...raw.matchAll(/\bBECMG\s+(\d{2})(\d{2})\/(\d{2})(\d{2})\s+.*?(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?KT\b/g)];
+  const becmgMatches = [...raw.matchAll(/\bBECMG\s+(\d{2})(\d{2})\/(\d{2})(\d{2})\s+.*?(VRB|\d{3})(\d{2,3})(G(\d{2,3}))?(KT|MPS|KMH)\b/g)];
   let matchedBecmg = null;
   for (const b of becmgMatches) {
     const startH = parseInt(b[2]);
     if (targetHour >= startH) {
       matchedBecmg = {
         dir: b[5] === 'VRB' ? null : parseInt(b[5]),
-        speed: parseInt(b[6]),
-        gust: b[8] ? parseInt(b[8]) : null,
+        speed: toKt(b[6], b[9]),
+        gust: b[8] ? toKt(b[8], b[9]) : null,
         vrb: b[5] === 'VRB',
         source: `TAF BECMG ${b[2]}-${b[4]}Z`
       };
@@ -1221,7 +1231,7 @@ async function analyze() {
     }
     metars.sort((a, b) => a.date - b.date);
 
-    if (metars.length < 3) throw new Error('Yeterli METAR verisi bulunamadı (en az 3 rapor gerekli).');
+    if (metars.length < 3) throw new Error(`Yeterli METAR verisi bulunamadı: ${metarLines.length} rapor alındı, rüzgarı okunabilen ${metars.length} (en az 3 gerekli).`);
 
     // ── 1. Statistical Baseline (72h METAR) ──
     const matchingMetars = metars.filter(m => {

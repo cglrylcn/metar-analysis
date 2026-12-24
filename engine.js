@@ -2030,6 +2030,459 @@
     };
   }
 
+  // ── NOTAM Çözümleme & Operasyonel Dikkat Çeken Noktalar Motoru ──
+  const NOTAM_Q_SUBJECT = {
+    MR: 'Pist (RWY)',
+    MX: 'Taksi Yolu (TWY)',
+    MK: 'Apron / Park Yeri',
+    MN: 'Apron',
+    FA: 'Meydan (AD)',
+    FF: 'Yangın & Kurtarma (RFF)',
+    FU: 'Yakıt İkmali',
+    IC: 'ILS',
+    ID: 'DME (ILS)',
+    IG: 'Glide Path (ILS)',
+    IL: 'Localizer (ILS)',
+    IM: 'Marker (ILS)',
+    LA: 'Yaklaşma Işıkları (ALS)',
+    LB: 'Meydan Feneri',
+    LC: 'Pist Merkez Hattı Işıkları',
+    LE: 'Pist Kenar Işıkları',
+    LI: 'Pist Sonu Tanımlama (REIL)',
+    LP: 'PAPI / VASI',
+    LR: 'Tümüyle Pist Işıkları',
+    LT: 'Eşik Işıkları (THR)',
+    LZ: 'Konma Bölgesi Işıkları (TDZ)',
+    NV: 'VOR',
+    ND: 'DME',
+    NB: 'NDB',
+    NC: 'TACAN',
+    NT: 'VORTAC',
+    OB: 'Engel (OBST)',
+    OL: 'Engel Işıklandırması',
+    CA: 'Hava-Yer İletişimi (VHF)',
+    CS: 'Radar / Gözetim',
+    PA: 'Geliş Prosedürü (STAR)',
+    PD: 'Kalkış Prosedürü (SID)',
+    PI: 'Aletli Yaklaşma Prosedürü (IAP)',
+    RA: 'Hava Sahası Rezervasyonu',
+    RD: 'Tehlikeli Bölge',
+    RP: 'Yasak Bölge',
+    RR: 'Tahditli Bölge',
+    ST: 'ATIS',
+    SE: 'METAR / RVR Sensörü',
+    WB: 'Kuş Aktivitesi',
+    WZ: 'Hava Gösterisi / Özel Faaliyet',
+  };
+
+  const NOTAM_Q_CONDITION = {
+    LC: 'Kapalı (CLSD)',
+    AS: 'Devre dışı (U/S)',
+    AU: 'Kullanılamaz',
+    AW: 'Geri çekildi / İptal',
+    AH: 'Çalışma saatleri kısıtlı',
+    AM: 'Sadece askeri kullanıma açık',
+    AR: 'Sadece önceden izinle (PPR)',
+    CS: 'Kuruldu',
+    CT: 'Geçici değişiklik',
+    HW: 'Devam eden çalışma (WIP)',
+    LG: 'Önceden haber verilmeli',
+    LL: 'Kısıtlı / Azaltılmış kapasite',
+    LR: 'Geri yüklendi',
+    LT: 'Sınırlı',
+    CH: 'Değişiklik yapıldı',
+    XX: 'Özel durum',
+  };
+
+  function parseNotamUtcDate(code) {
+    if (!code || !/^\d{10}$/.test(code)) return null;
+    const yy = parseInt(code.slice(0, 2), 10);
+    const mm = parseInt(code.slice(2, 4), 10) - 1;
+    const dd = parseInt(code.slice(4, 6), 10);
+    const hh = parseInt(code.slice(6, 8), 10);
+    const min = parseInt(code.slice(8, 10), 10);
+    const year = yy >= 70 ? 1900 + yy : 2000 + yy;
+    const d = new Date(Date.UTC(year, mm, dd, hh, min, 0));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function formatNotamDateShort(d, isPerm, isEst) {
+    if (isPerm) return 'KALICI (PERM)';
+    if (!d) return '—';
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const min = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${dd}.${mm} ${hh}:${min}Z${isEst ? ' (EST)' : ''}`;
+  }
+
+  function extractRunwaysFromNotam(text) {
+    if (!text) return [];
+    const found = new Set();
+    const re = /\b(?:RWY|RUNWAY)\s*(\d{2}[LRC]?(?:\s*[/\-]\s*\d{2}[LRC]?)?)/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const cleaned = m[1].replace(/\s+/g, '').replace('-', '/').toUpperCase();
+      if (cleaned) found.add(cleaned);
+    }
+    return [...found];
+  }
+
+  function splitRawNotamBlocks(rawText) {
+    const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    if (!text) return [];
+
+    // 1) ICAO başlığıyla ayrılmış bloklar: A1234/26 NOTAMN / NOTAMR / NOTAMC veya !JFK 12/001
+    const headerRe = /(?:^|\n)(?=(?:[A-Z]\d{3,4}\/\d{2}\s+NOTAM[NRC]\b|![A-Z0-9]{3,4}\s+\d{2}\/\d{3,4}\b))/g;
+    const parts = text.split(headerRe).map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) return parts;
+
+    // 2) Boş satırlarla ayrılmış bloklar
+    const byBlank = text.split(/\n\s*\n+/).map((s) => s.trim()).filter(Boolean);
+    if (byBlank.length > 1) return byBlank;
+
+    return [text];
+  }
+
+  function classifyNotam(n) {
+    const upper = `${n.qLineRaw || ''} ${n.body || ''} ${n.raw || ''}`.toUpperCase();
+    const qSub = n.qCode && n.qCode.length >= 4 ? n.qCode.slice(1, 3) : '';
+    const qCond = n.qCode && n.qCode.length >= 5 ? n.qCode.slice(3, 5) : '';
+    const mentionedRunways = extractRunwaysFromNotam(upper);
+    const closedRunways = [];
+    const tags = [];
+    let severity = 'info';
+    let category = 'general';
+    let categoryLabel = 'Genel Duyuru';
+    let summary = '';
+
+    const rank = { info: 0, medium: 1, high: 2, critical: 3 };
+    const elevate = (level, cat, label, note) => {
+      if (rank[level] > rank[severity]) {
+        severity = level;
+        category = cat;
+        categoryLabel = label;
+      }
+      if (note && !tags.includes(note)) tags.push(note);
+    };
+
+    if (n.type === 'NOTAMC') {
+      return {
+        severity: 'info',
+        category: 'cancel',
+        categoryLabel: 'İptal (NOTAMC)',
+        summary: 'Önceki bir NOTAM iptal edildi.',
+        tags: ['İptal'],
+        mentionedRunways,
+        closedRunways: [],
+      };
+    }
+
+    // ── KRİTİK (Critical) Kontroller ──
+    const isAdClosed = qSub === 'FA' && qCond === 'LC'
+      || /\b(?:AD|AERODROME|AIRPORT)\s+(?:CLSD|CLOSED)\b/.test(upper);
+    if (isAdClosed) {
+      elevate('critical', 'airport_closed', 'Meydan Kapalı', 'Meydan Kapalı');
+      summary = 'Meydan operasyonlara kapalı olarak bildirilmiş.';
+    }
+
+    const isRwyClosed = (qSub === 'MR' && qCond === 'LC')
+      || /\b(?:RWY|RUNWAY)\s*\d{2}[LRC]?(?:\s*[/\-]\s*\d{2}[LRC]?)?(?:\s*,\s*\d{2}[LRC]?(?:\s*[/\-]\s*\d{2}[LRC]?)?)*\s+(?:CLSD|CLOSED)\b/.test(upper)
+      || /\bRWY\s+.*\bCLSD\b/.test(upper);
+    if (isRwyClosed && !/\bNOT\s+CLSD\b/.test(upper)) {
+      elevate('critical', 'rwy_closed', 'Pist Kapalı', 'Pist Kapalı');
+      for (const r of mentionedRunways) {
+        closedRunways.push(r);
+        const parts = r.split('/');
+        if (parts.length === 2) {
+          closedRunways.push(parts[0], parts[1]);
+        }
+      }
+      summary = summary || `RWY ${mentionedRunways.join(', ') || 'ilgili pist'} kapalı!`;
+    }
+
+    const isIlsOutage = (['IC', 'IG', 'IL', 'ID', 'IM'].includes(qSub) && ['AS', 'AU', 'AW'].includes(qCond))
+      || /\b(?:ILS|GP|GLIDESLOPE|LOC|LOCALIZER)\b.{0,30}\b(?:U\/S|UNSERVICEABLE|OUT\s+OF\s+SERVICE|NOT\s+AVBL|UNAVAILABLE|CLSD)\b/.test(upper);
+    if (isIlsOutage) {
+      elevate('critical', 'navaid_ils', 'ILS / Yaklaşma Sistemi', 'ILS / GP / LOC U/S');
+      summary = summary || 'Hassas yaklaşma sistemi (ILS/GP/LOC) devre dışı.';
+    }
+
+    const isSurfaceContam = /\b(?:SNOWTAM|RCC|BA\s*(?:POOR|MEDIUM|NIL)|BRAKING\s+ACTION|SLUSH|COMPACTED\s+SNOW|ICE|FROST|STANDING\s+WATER|CONTAMINATED|SLIPPERY\s+WHEN\s+WET)\b/.test(upper);
+    if (isSurfaceContam) {
+      elevate('critical', 'surface', 'Pist Yüzeyi / Frenleme', 'Yüzey / Frenleme');
+      summary = summary || 'Pist yüzeyi kontamine veya frenleme aksiyonu düşük bildirildi.';
+    }
+
+    const isLvp = /\b(?:LVP|LOW\s+VIS(?:IBILITY)?\s+(?:PROC|OPS)|CAT\s*I{2,3}\b.{0,25}\b(?:SUSPENDED|U\/S|NOT\s+AVBL|UNAVAILABLE|DOWNGRADED))\b/.test(upper);
+    if (isLvp) {
+      elevate('critical', 'lvp', 'LVP / CAT II-III', 'LVP / CAT II-III Kısıtlı');
+      summary = summary || 'Düşük görüş operasyonları (LVP / CAT II-III) kısıtlı veya askıda.';
+    }
+
+    // ── YÜKSEK (High) Kontroller ──
+    const isDeclaredDist = /\b(?:TORA|TODA|ASDA|LDA|DTHR|DISPLACED\s+THR|DISPLACED\s+THRESHOLD)\b/.test(upper);
+    if (isDeclaredDist) {
+      elevate('high', 'rwy_distance', 'Pist Mesafesi (TORA/LDA)', 'Mesafe Kısıtlaması');
+      summary = summary || 'Pist ilan edilen mesafelerde (TORA/TODA/ASDA/LDA) değişiklik var.';
+    }
+
+    const isTwyClosed = (qSub === 'MX' && qCond === 'LC')
+      || /\b(?:TWY|TAXIWAY)\s+[A-Z0-9,\s/\-]+?\b(?:CLSD|CLOSED)\b/.test(upper);
+    if (isTwyClosed) {
+      elevate('high', 'twy_closed', 'Taksi Yolu Kapalı', 'TWY Kapalı');
+      summary = summary || 'Taksi yolu (TWY) kapalı — yer hareketleri/taksi süresi etkilenebilir.';
+    }
+
+    const isLightingIssue = (['LA', 'LB', 'LC', 'LE', 'LI', 'LP', 'LR', 'LT', 'LZ'].includes(qSub) && ['AS', 'AU', 'LL', 'LT'].includes(qCond))
+      || /\b(?:PAPI|VASI|ALS|REIL|REDL|RCLL|TDZ|RTIL|THR\s+LGT|APCH\s+LGT|RWY\s+LGT)\b.{0,30}\b(?:U\/S|UNSERVICEABLE|OUT\s+OF\s+SERVICE|NOT\s+AVBL|UNAVAILABLE|DIMMED|LIMITED)\b/.test(upper);
+    if (isLightingIssue) {
+      elevate('high', 'lighting', 'Pist / Yaklaşma Işıkları', 'Aydınlatma / PAPI');
+      summary = summary || 'Pist veya yaklaşma aydınlatma sistemi (PAPI/ALS/RWY LGT) kısıtlı veya devre dışı.';
+    }
+
+    const isNavaidOutage = (['NV', 'ND', 'NB', 'NC', 'NT', 'CA', 'CS', 'ST', 'SE'].includes(qSub) && ['AS', 'AU', 'AW'].includes(qCond))
+      || /\b(?:VOR|DVOR|DME|NDB|TACAN|VORTAC|RADAR|PSR|SSR|ATIS|RVR|FREQ)\b.{0,28}\b(?:U\/S|UNSERVICEABLE|OUT\s+OF\s+SERVICE|NOT\s+AVBL|UNAVAILABLE|DOWN)\b/.test(upper);
+    if (isNavaidOutage) {
+      elevate('high', 'navaid', 'Seyrüsefer / İletişim / RVR', 'NAVAID / RVR / ATIS U/S');
+      summary = summary || 'Seyrüsefer yardımcısı, radar, ATIS veya RVR sensörü devre dışı.';
+    }
+
+    const isObstOrCrane = (['OB', 'OL'].includes(qSub))
+      || /\b(?:CRANE|OBST|OBSTACLE|TOWER\s+CRANE|MAST)\b/.test(upper);
+    if (isObstOrCrane) {
+      elevate('high', 'obstacle', 'Engel / Vinç (OBST)', 'Engel / Vinç');
+      summary = summary || 'Meydan çevresinde yeni engel veya vinç (OBST/CRANE) mevcut.';
+    }
+
+    const isWip = (qCond === 'HW') || /\b(?:WIP|WORK\s+IN\s+PROGRESS|CONSTRUCTION|MAINT|MAINTENANCE|GRASS\s+CUTTING|SWEEPING)\b/.test(upper);
+    if (isWip) {
+      elevate(mentionedRunways.length ? 'high' : 'medium', 'wip', 'Saha Çalışması (WIP)', 'WIP / Bakım');
+      summary = summary || 'Meydan sahasında devam eden çalışma/bakım (WIP) var.';
+    }
+
+    // ── ORTA (Medium) Kontroller ──
+    const isApronClosed = (['MK', 'MN'].includes(qSub) && qCond === 'LC')
+      || /\b(?:APRON|STAND|STANDS|BAY|GATE|RAMP)\b.{0,20}\b(?:CLSD|CLOSED|NOT\s+AVBL|UNAVAILABLE)\b/.test(upper);
+    if (isApronClosed) {
+      elevate('medium', 'apron', 'Apron / Park Yeri', 'Stand / Apron Kapalı');
+      summary = summary || 'Bazı apron veya park yerleri (stand) kullanıma kapalı.';
+    }
+
+    const isRff = qSub === 'FF' || /\b(?:RFF|ARFF|FIRE\s+FIGHTING|RESCUE)\b/.test(upper);
+    if (isRff) {
+      elevate('medium', 'rff', 'RFF / Yangın Kategorisi', 'RFF Kategori');
+      summary = summary || 'Yangın ve kurtarma (RFF) kategorisi veya hizmetinde değişiklik var.';
+    }
+
+    const isFuel = qSub === 'FU' || /\b(?:FUEL|JET\s*A-?1|AVGAS|REFUEL)\b/.test(upper);
+    if (isFuel) {
+      elevate('medium', 'fuel', 'Yakıt İkmali', 'Yakıt Kısıtlaması');
+      summary = summary || 'Yakıt ikmali (Jet A-1 / AVGAS) konusunda kısıtlama veya gecikme bildirildi.';
+    }
+
+    const isDeice = /\b(?:DE-?IC(?:E|ING)|ANTI-?IC(?:E|ING))\b/.test(upper);
+    if (isDeice) {
+      elevate('medium', 'deicing', 'De-icing / Anti-icing', 'De-icing');
+      summary = summary || 'De-icing / anti-icing hizmetiyle ilgili operasyonel duyuru mevcut.';
+    }
+
+    const isHazard = qSub === 'WB' || /\b(?:BIRD|BIRDS|DRONE|UAS|UAV|LASER|PARACHUTE|PJE|FIREWORKS|BALLOON|MODEL\s+ACFT)\b/.test(upper);
+    if (isHazard) {
+      elevate('medium', 'hazard', 'Kuş / UAS / Lazer / Aktivite', 'Kuş / UAS / Tehlike');
+      summary = summary || 'Kuş aktivitesi, drone/UAS, lazer veya özel hava faaliyeti uyarısı.';
+    }
+
+    const isProc = ['PA', 'PD', 'PI'].includes(qSub) || /\b(?:SID|STAR|IAP|MINIMA|MDA|DA\/H|OCH|OCA|PROC|PROCEDURE)\b/.test(upper);
+    if (isProc) {
+      elevate('medium', 'procedure', 'Prosedür / Minimum (SID/STAR)', 'SID/STAR/IAP');
+      summary = summary || 'Kalkış/geliş/yaklaşma prosedürü veya minimumlarda değişiklik var.';
+    }
+
+    const isAirspace = ['RA', 'RD', 'RP', 'RR'].includes(qSub) || /\b(?:TFR|PROHIBITED|RESTRICTED|DANGER\s+AREA|AIRSPACE\s+RES)\b/.test(upper);
+    if (isAirspace) {
+      elevate('medium', 'airspace', 'Hava Sahası Kısıtı', 'Hava Sahası');
+      summary = summary || 'Hava sahası kısıtlaması veya özel tahsisli bölge mevcut.';
+    }
+
+    if (!summary && n.qSubLabel && n.qCondLabel) {
+      summary = `${n.qSubLabel}: ${n.qCondLabel}.`;
+    } else if (!summary) {
+      const cleanBody = (n.body || n.raw || '').replace(/\s+/g, ' ').trim();
+      summary = cleanBody.length > 140 ? `${cleanBody.slice(0, 140)}…` : cleanBody;
+    }
+
+    return {
+      severity,
+      category,
+      categoryLabel,
+      summary,
+      tags,
+      mentionedRunways,
+      closedRunways: [...new Set(closedRunways)],
+    };
+  }
+
+  function parseAndAnalyzeNotams(rawText, airportIcao, targetDate) {
+    const blocks = splitRawNotamBlocks(rawText);
+    const refTime = targetDate instanceof Date ? targetDate.getTime() : Date.now();
+    const notams = [];
+
+    for (const block of blocks) {
+      const idMatch = block.match(/^([A-Z]\d{3,4}\/\d{2})\s+(NOTAM[NRC])\b(?:\s+([A-Z]\d{3,4}\/\d{2}))?/i)
+        || block.match(/^(![A-Z0-9]{3,4}\s+\d{2}\/\d{3,4})\b/i);
+      const id = idMatch ? idMatch[1].toUpperCase() : null;
+      const type = idMatch && idMatch[2] ? idMatch[2].toUpperCase() : 'NOTAMN';
+
+      const qMatch = block.match(/\bQ\)\s*([^\n]+?)(?=\s+[A-G]\)|$)/i);
+      const qLineRaw = qMatch ? qMatch[1].trim() : null;
+      let qCode = null;
+      let qSubLabel = null;
+      let qCondLabel = null;
+      let fir = null;
+      if (qLineRaw) {
+        const qp = qLineRaw.split('/').map((s) => s.trim());
+        fir = qp[0] || null;
+        if (qp[1] && /^Q[A-Z]{4}$/.test(qp[1].toUpperCase())) {
+          qCode = qp[1].toUpperCase();
+          qSubLabel = NOTAM_Q_SUBJECT[qCode.slice(1, 3)] || null;
+          qCondLabel = NOTAM_Q_CONDITION[qCode.slice(3, 5)] || null;
+        }
+      }
+
+      const aMatch = block.match(/\bA\)\s*([A-Z0-9\s]+?)(?=\s+B\)|\n|$)/i);
+      const bMatch = block.match(/\bB\)\s*(\d{10})/i);
+      const cMatch = block.match(/\bC\)\s*(\d{10}|PERM)(\s*EST)?/i);
+      const dMatch = block.match(/\bD\)\s*([\s\S]+?)(?=\s+E\)|\nE\)|$)/i);
+      const eMatch = block.match(/\bE\)\s*([\s\S]+?)(?=\s+F\)|\s+G\)|\n[FG]\)|$)/i);
+      const fMatch = block.match(/\bF\)\s*([^\n]+?)(?=\s+G\)|$)/i);
+      const gMatch = block.match(/\bG\)\s*([^\n]+)/i);
+
+      const fromDate = bMatch ? parseNotamUtcDate(bMatch[1]) : null;
+      const isPerm = Boolean(cMatch && cMatch[1].toUpperCase() === 'PERM');
+      const isEst = Boolean(cMatch && cMatch[2]);
+      const toDate = (cMatch && !isPerm) ? parseNotamUtcDate(cMatch[1]) : null;
+
+      const body = (eMatch ? eMatch[1] : block)
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      let activeAtTarget = true;
+      if (type === 'NOTAMC') {
+        activeAtTarget = false;
+      } else if (fromDate && refTime < fromDate.getTime()) {
+        activeAtTarget = false;
+      } else if (toDate && !isPerm && refTime > toDate.getTime()) {
+        activeAtTarget = false;
+      }
+
+      const item = {
+        id: id || `NOTAM-${notams.length + 1}`,
+        type,
+        fir,
+        qLineRaw,
+        qCode,
+        qSubLabel,
+        qCondLabel,
+        location: aMatch ? aMatch[1].trim().toUpperCase() : (airportIcao || null),
+        fromDate,
+        toDate,
+        isPerm,
+        isEst,
+        fromLabel: formatNotamDateShort(fromDate, false, false),
+        toLabel: formatNotamDateShort(toDate, isPerm, isEst),
+        schedule: dMatch ? dMatch[1].replace(/\s+/g, ' ').trim() : null,
+        body,
+        lower: fMatch ? fMatch[1].trim() : null,
+        upper: gMatch ? gMatch[1].trim() : null,
+        activeAtTarget,
+        raw: block.trim(),
+      };
+
+      const cls = classifyNotam(item);
+      Object.assign(item, cls);
+      notams.push(item);
+    }
+
+    const sevOrder = { critical: 3, high: 2, medium: 1, info: 0 };
+    notams.sort((a, b) => {
+      if (a.activeAtTarget !== b.activeAtTarget) return a.activeAtTarget ? -1 : 1;
+      return (sevOrder[b.severity] || 0) - (sevOrder[a.severity] || 0);
+    });
+
+    const activeNotams = notams.filter((n) => n.activeAtTarget);
+    const closedRunways = [...new Set(activeNotams.flatMap((n) => n.closedRunways || []))];
+
+    const counts = {
+      total: notams.length,
+      activeAtTarget: activeNotams.length,
+      critical: activeNotams.filter((n) => n.severity === 'critical').length,
+      high: activeNotams.filter((n) => n.severity === 'high').length,
+      medium: activeNotams.filter((n) => n.severity === 'medium').length,
+      info: activeNotams.filter((n) => n.severity === 'info').length,
+      cancelled: notams.filter((n) => n.type === 'NOTAMC').length,
+    };
+
+    // Öne çıkan dikkat çeken noktalar (özet maddeler)
+    const highlights = [];
+    const seen = new Set();
+    for (const n of activeNotams) {
+      if (n.severity === 'info') continue;
+      const key = `${n.category}:${n.closedRunways.join(',')}:${n.summary}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      highlights.push({
+        id: n.id,
+        severity: n.severity,
+        categoryLabel: n.categoryLabel,
+        summary: n.summary,
+        schedule: n.schedule,
+        toLabel: n.toLabel,
+      });
+    }
+
+    return {
+      airport: airportIcao,
+      notams,
+      counts,
+      closedRunways,
+      highlights: highlights.slice(0, 8),
+      hasRunwayClosures: closedRunways.length > 0,
+      hasNavaidOutage: activeNotams.some((n) => n.category === 'navaid_ils' || n.category === 'navaid'),
+      hasLightingIssue: activeNotams.some((n) => n.category === 'lighting'),
+      hasLvpImpact: activeNotams.some((n) => n.category === 'lvp'),
+      hasObstacleOrWip: activeNotams.some((n) => n.category === 'obstacle' || n.category === 'wip'),
+      hasSurfaceWarning: activeNotams.some((n) => n.category === 'surface'),
+    };
+  }
+
+  function generateSampleNotamText(icao, runways) {
+    const code = (icao || 'LTFM').toUpperCase();
+    const rwy1 = runways && runways[0] ? runways[0].name : '17L/35R';
+    const rwy2 = runways && runways[1] ? runways[1].name : (runways && runways[0] ? runways[0].ends[0].ident : '36');
+    const now = new Date();
+    const fmt = (d) => {
+      const yy = String(d.getUTCFullYear()).slice(-2);
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const hh = String(d.getUTCHours()).padStart(2, '0');
+      return `${yy}${mm}${dd}${hh}00`;
+    };
+    const b = fmt(new Date(now.getTime() - 2 * 3600000));
+    const c1 = fmt(new Date(now.getTime() + 18 * 3600000));
+    const c2 = fmt(new Date(now.getTime() + 48 * 3600000));
+    const c3 = fmt(new Date(now.getTime() + 72 * 3600000));
+
+    return [
+      `A1042/26 NOTAMN\nQ) LTBB/QMRLC/IV/NBO/A/000/999/4116N02845E005\nA) ${code} B) ${b} C) ${c1}\nD) DAILY 2100-0400\nE) RWY ${rwy1} CLSD DUE TO SCHEDULED MAINTENANCE.`,
+      `A1085/26 NOTAMN\nQ) LTBB/QICAS/I/NBO/A/000/999/4116N02845E005\nA) ${code} B) ${b} C) ${c2} EST\nE) RWY ${rwy2} ILS GP U/S DUE TO CALIBRATION. LOC/DME APPROACH ONLY.`,
+      `A1109/26 NOTAMN\nQ) LTBB/QLPAS/IV/BO/A/000/999/4116N02845E005\nA) ${code} B) ${b} C) ${c2}\nE) RWY ${rwy2} PAPI 3.0 DEG U/S.`,
+      `A1120/26 NOTAMN\nQ) LTBB/QMXLC/IV/M/A/000/999/4116N02845E005\nA) ${code} B) ${b} C) ${c1}\nE) TWY B BTN TWY B2 AND TWY B4 CLSD DUE TO WIP.`,
+      `A1154/26 NOTAMN\nQ) LTBB/QOBCE/IV/M/AE/000/005/4116N02845E005\nA) ${code} B) ${b} C) ${c3}\nE) CRANE ERECTED 1400M SOUTH OF RWY ${rwy2} THR, HGT 65M AGL / 155M AMSL. LIGHTED.`,
+      `A1198/26 NOTAMN\nQ) LTBB/QWBXX/IV/M/A/000/020/4116N02845E005\nA) ${code} B) ${b} C) ${c3}\nE) BIRD CONCENTRATION OBSERVED IN VICINITY OF AD, UP TO 1500FT AGL.`,
+    ].join('\n\n');
+  }
+
   global.MetarEngine = {
     NATO_PHONETIC,
     AIRCRAFT_PRESETS,
@@ -2051,6 +2504,8 @@
     analyzeDatisReports,
     evaluateRunwaysForWind,
     build24hRunwayTimeline,
+    parseAndAnalyzeNotams,
+    generateSampleNotamText,
     analyzeAirportBundle,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -789,6 +789,247 @@ details[open] .summary-chevron { transform: rotate(180deg); }
 
 footer { text-align: center; padding: 24px 0; color: var(--text2); font-size: 0.75rem; }
 
+/* ── NOTAM Analizi & Dikkat Çeken Noktalar ── */
+.notam-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.notam-head h2 { margin-bottom: 0; }
+.notam-source-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--surface2);
+  background: var(--bg);
+  color: var(--text2);
+}
+.notam-source-badge.live {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--green);
+}
+.notam-source-badge.manual {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent);
+}
+.notam-source-badge.sample {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.12);
+  color: var(--yellow);
+}
+
+.notam-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.notam-stat {
+  background: var(--bg);
+  border: 1px solid rgba(51, 65, 85, 0.55);
+  border-radius: 8px;
+  padding: 9px 10px;
+  text-align: center;
+}
+.notam-stat .ns-label { font-size: 0.65rem; text-transform: uppercase; color: var(--text2); letter-spacing: 0.03em; }
+.notam-stat .ns-val { font-size: 1.25rem; font-weight: 800; margin-top: 2px; }
+.notam-stat.sev-critical .ns-val { color: var(--red); }
+.notam-stat.sev-high .ns-val { color: var(--orange); }
+.notam-stat.sev-medium .ns-val { color: var(--yellow); }
+.notam-stat.sev-active .ns-val { color: var(--accent); }
+
+.notam-highlights {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(248, 113, 113, 0.28);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.notam-highlights-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.notam-highlight-list {
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.notam-highlight-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.notam-sev-badge {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+.notam-sev-badge.critical { background: rgba(248, 113, 113, 0.18); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.45); }
+.notam-sev-badge.high { background: rgba(251, 146, 60, 0.18); color: var(--orange); border: 1px solid rgba(251, 146, 60, 0.45); }
+.notam-sev-badge.medium { background: rgba(251, 191, 36, 0.16); color: var(--yellow); border: 1px solid rgba(251, 191, 36, 0.45); }
+.notam-sev-badge.info { background: rgba(148, 163, 184, 0.16); color: var(--text2); border: 1px solid rgba(148, 163, 184, 0.35); }
+
+.notam-filter-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.notam-filter-btn {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--surface2);
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.notam-filter-btn:hover { border-color: var(--accent); color: var(--text); }
+.notam-filter-btn.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+
+.notam-list {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.notam-item {
+  background: var(--bg);
+  border: 1px solid rgba(51, 65, 85, 0.65);
+  border-left: 3px solid var(--surface2);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.notam-item.critical { border-left-color: var(--red); }
+.notam-item.high { border-left-color: var(--orange); }
+.notam-item.medium { border-left-color: var(--yellow); }
+.notam-item.info { border-left-color: var(--text2); }
+.notam-item.inactive { opacity: 0.62; }
+
+.notam-item-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.notam-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; font-weight: 800; color: var(--text); }
+.notam-cat { font-size: 0.74rem; font-weight: 700; color: var(--text); }
+.notam-window { margin-left: auto; font-size: 0.71rem; color: var(--text2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.notam-inactive-pill {
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text2);
+}
+.notam-item-summary { font-size: 0.82rem; color: var(--text); margin-bottom: 5px; }
+.notam-item-meta { font-size: 0.72rem; color: var(--text2); margin-bottom: 4px; }
+.notam-raw-details summary {
+  font-size: 0.72rem;
+  color: var(--accent);
+  cursor: pointer;
+  user-select: none;
+}
+.notam-raw-text {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(51, 65, 85, 0.6);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notam-input-panel {
+  background: rgba(11, 17, 32, 0.55);
+  border: 1px dashed var(--surface2);
+  border-radius: 10px;
+  padding: 12px;
+}
+.notam-note {
+  font-size: 0.78rem;
+  color: var(--text2);
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+.notam-portals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.notam-portal-link {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--accent);
+  text-decoration: none;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+.notam-portal-link:hover { background: rgba(56, 189, 248, 0.2); }
+.notam-textarea {
+  width: 100%;
+  min-height: 112px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--surface2);
+  border-radius: 8px;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.76rem;
+  resize: vertical;
+  margin-bottom: 8px;
+}
+.notam-textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+.notam-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 0.78rem;
+}
+.btn-accent-sm {
+  padding: 6px 14px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  color: #0b1120;
+  cursor: pointer;
+}
+.btn-accent-sm:hover { opacity: 0.92; }
+
 /* ── PDF / Yazdırma (Dispatch Briefing Sheet) Stili ── */
 @media print {
   :root {

@@ -17,6 +17,7 @@ const PUBLIC_FILES = {
 
 const METAR_CACHE_TTL = 60 * 1000;          // 1 dk
 const DATIS_CACHE_TTL = 2 * 60 * 1000;      // 2 dk
+const NOTAM_CACHE_TTL = 5 * 60 * 1000;      // 5 dk
 const NWP_CACHE_TTL = 15 * 60 * 1000;       // 15 dk
 const AIRPORT_CACHE_TTL = 24 * 3600 * 1000; // 24 saat
 const TERRAIN_CACHE_TTL = 24 * 3600 * 1000; // 24 saat
@@ -190,6 +191,7 @@ function fetchUpstream(urlStr, { timeout = UPSTREAM_TIMEOUT, headers = {}, maxRe
 const hits = new Map();
 const metarCache = new Map();
 const datisCache = new Map();
+const notamCache = new Map();
 const nwpCache = new Map();
 const airportCache = new Map();
 const terrainCache = new Map();
@@ -214,6 +216,7 @@ setInterval(() => {
   for (const [ip, rec] of hits) if (now - rec.start > RATE_LIMIT_WINDOW) hits.delete(ip);
   sweepCache(metarCache, METAR_CACHE_TTL, now);
   sweepCache(datisCache, DATIS_CACHE_TTL, now);
+  sweepCache(notamCache, NOTAM_CACHE_TTL, now);
   sweepCache(nwpCache, NWP_CACHE_TTL, now);
   sweepCache(airportCache, AIRPORT_CACHE_TTL, now);
   sweepCache(terrainCache, TERRAIN_CACHE_TTL, now);
@@ -683,6 +686,170 @@ async function handleDatis(urlObj, res) {
   sendJson(res, 200, payload);
 }
 
+// ── 6. NOTAM Endpoint (Opsiyonel Canlı API Anahtarlı Sağlayıcılar + Resmi Portal Bağlantıları) ──
+function getNotamPortalLinks(airport) {
+  const links = [
+    { label: 'FAA NOTAM Search', url: 'https://notams.aim.faa.gov/notamSearch/nsapp.html#/' },
+    { label: 'Eurocontrol / Autorouter', url: 'https://www.autorouter.aero/notam' },
+  ];
+  if (/^LT/.test(airport)) {
+    links.unshift({ label: 'DHMİ AIS (Türkiye)', url: 'https://www.dhmi.gov.tr/Sayfalar/NotamSorgulama.aspx' });
+  }
+  return links;
+}
+
+async function handleNotam(urlObj, res) {
+  const airport = (urlObj.searchParams.get('airport') || '').toUpperCase().trim();
+  if (!/^[A-Z0-9]{4}$/.test(airport)) {
+    return sendJson(res, 400, { error: 'Geçersiz ICAO kodu.' });
+  }
+
+  const cached = notamCache.get(airport);
+  if (cached && Date.now() - cached.time < NOTAM_CACHE_TTL) {
+    return sendJson(res, 200, cached.data);
+  }
+
+  const configuredProviders = [];
+  if (process.env.AVWX_API_TOKEN) configuredProviders.push('AVWX');
+  if (process.env.NOTAMIFY_API_KEY) configuredProviders.push('Notamify');
+  if (process.env.AUTOROUTER_TOKEN) configuredProviders.push('Autorouter');
+  if (process.env.FAA_NOTAM_CLIENT_ID && process.env.FAA_NOTAM_CLIENT_SECRET) configuredProviders.push('FAA');
+
+  const portals = getNotamPortalLinks(airport);
+  let source = null;
+  let rawTexts = [];
+  let lastError = null;
+
+  // 1) AVWX API (AVWX_API_TOKEN tanımlıysa)
+  if (rawTexts.length === 0 && process.env.AVWX_API_TOKEN) {
+    try {
+      const r = await fetchUpstream(`https://avwx.rest/api/notam/${airport}`, {
+        timeout: 8000,
+        headers: { Authorization: `Bearer ${process.env.AVWX_API_TOKEN}`, Accept: 'application/json' },
+      });
+      if (r.statusCode === 200) {
+        const data = JSON.parse(r.body);
+        const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+        const texts = list.map((x) => x?.raw || x?.body || '').filter(Boolean);
+        if (texts.length > 0) {
+          rawTexts = texts;
+          source = 'AVWX Canlı NOTAM API';
+        }
+      } else {
+        lastError = `AVWX HTTP ${r.statusCode}`;
+      }
+    } catch (e) {
+      lastError = `AVWX: ${e.message}`;
+    }
+  }
+
+  // 2) Notamify API (NOTAMIFY_API_KEY tanımlıysa)
+  if (rawTexts.length === 0 && process.env.NOTAMIFY_API_KEY) {
+    try {
+      const r = await fetchUpstream(`https://api.notamify.com/api/v2/notams?location=${airport}`, {
+        timeout: 8000,
+        headers: { Authorization: `Bearer ${process.env.NOTAMIFY_API_KEY}`, Accept: 'application/json' },
+      });
+      if (r.statusCode === 200) {
+        const data = JSON.parse(r.body);
+        const list = Array.isArray(data?.notams) ? data.notams : (Array.isArray(data) ? data : []);
+        const texts = list.map((x) => x?.icao_message || x?.raw || x?.message || '').filter(Boolean);
+        if (texts.length > 0) {
+          rawTexts = texts;
+          source = 'Notamify Canlı NOTAM API';
+        }
+      } else {
+        lastError = `Notamify HTTP ${r.statusCode}`;
+      }
+    } catch (e) {
+      lastError = `Notamify: ${e.message}`;
+    }
+  }
+
+  // 3) Autorouter Aero API (AUTOROUTER_TOKEN tanımlıysa)
+  if (rawTexts.length === 0 && process.env.AUTOROUTER_TOKEN) {
+    try {
+      const itemas = encodeURIComponent(JSON.stringify([airport]));
+      const r = await fetchUpstream(`https://api.autorouter.aero/v1.0/notam?itemas=${itemas}&offset=0&limit=100`, {
+        timeout: 8000,
+        headers: { Authorization: `Bearer ${process.env.AUTOROUTER_TOKEN}`, Accept: 'application/json' },
+      });
+      if (r.statusCode === 200) {
+        const data = JSON.parse(r.body);
+        const rows = Array.isArray(data?.rows) ? data.rows : [];
+        const texts = rows
+          .map((row) => {
+            if (row.raw) return row.raw;
+            const id = `${row.series || ''}${String(row.number || '').padStart(4, '0')}/${String(row.year || '').slice(-2)}`;
+            const q = row.code23 || row.code45 ? `Q) ${row.fir || ''}/Q${row.code23 || 'XX'}${row.code45 || 'XX'}/${row.traffic || ''}/${row.purpose || ''}/${row.scope || ''}/${row.lower ?? '000'}/${row.upper ?? '999'}/` : '';
+            const a = row.itema ? `A) ${Array.isArray(row.itema) ? row.itema.join(' ') : row.itema}` : `A) ${airport}`;
+            const e = row.iteme || '';
+            return [id, 'NOTAMN', q, a, e ? `E) ${e}` : ''].filter(Boolean).join('\n');
+          })
+          .filter(Boolean);
+        if (texts.length > 0) {
+          rawTexts = texts;
+          source = 'Autorouter Eurocontrol NOTAM API';
+        }
+      } else {
+        lastError = `Autorouter HTTP ${r.statusCode}`;
+      }
+    } catch (e) {
+      lastError = `Autorouter: ${e.message}`;
+    }
+  }
+
+  // 4) FAA External NOTAM API (FAA_NOTAM_CLIENT_ID & FAA_NOTAM_CLIENT_SECRET tanımlıysa)
+  if (rawTexts.length === 0 && process.env.FAA_NOTAM_CLIENT_ID && process.env.FAA_NOTAM_CLIENT_SECRET) {
+    try {
+      const r = await fetchUpstream(`https://external-api.faa.gov/notamapi/v1/notams?icaoLocation=${airport}&responseFormat=geoJson&pageSize=100`, {
+        timeout: 8000,
+        headers: {
+          client_id: process.env.FAA_NOTAM_CLIENT_ID,
+          client_secret: process.env.FAA_NOTAM_CLIENT_SECRET,
+          Accept: 'application/json',
+        },
+      });
+      if (r.statusCode === 200) {
+        const data = JSON.parse(r.body);
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const texts = items
+          .map((it) => it?.properties?.coreNOTAMData?.notamTranslation?.[0]?.simpleText
+            || it?.properties?.coreNOTAMData?.notam?.text
+            || it?.properties?.coreNOTAMData?.notamTranslation?.[0]?.formattedText
+            || '')
+          .filter(Boolean);
+        if (texts.length > 0) {
+          rawTexts = texts;
+          source = 'FAA External NOTAM API';
+        }
+      } else {
+        lastError = `FAA HTTP ${r.statusCode}`;
+      }
+    } catch (e) {
+      lastError = `FAA: ${e.message}`;
+    }
+  }
+
+  const payload = {
+    airport,
+    available: rawTexts.length > 0,
+    source,
+    configuredProviders,
+    reason: rawTexts.length > 0
+      ? null
+      : (configuredProviders.length === 0 ? 'no_api_key' : (lastError ? 'provider_error' : 'empty')),
+    error: lastError,
+    portals,
+    fetchedAt: new Date().toISOString(),
+    rawText: rawTexts.join('\n\n'),
+    count: rawTexts.length,
+  };
+
+  notamCache.set(airport, { time: Date.now(), data: payload });
+  sendJson(res, 200, payload);
+}
+
 // ── HTTP Sunucusu ──
 const server = http.createServer((req, res) => {
   const ip = req.socket.remoteAddress || 'unknown';
@@ -705,6 +872,7 @@ const server = http.createServer((req, res) => {
     if (urlObj.pathname === '/api/nwp') { handleNwp(urlObj, res); return; }
     if (urlObj.pathname === '/api/terrain') { handleTerrain(urlObj, res); return; }
     if (urlObj.pathname === '/api/datis') { handleDatis(urlObj, res); return; }
+    if (urlObj.pathname === '/api/notam') { handleNotam(urlObj, res); return; }
     return send(res, 404, 'Not found');
   }
 

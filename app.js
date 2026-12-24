@@ -7,6 +7,7 @@
 
   const Engine = window.MetarEngine;
   const STORAGE_KEY = 'metar_efb_prefs_v2';
+  const NOTAM_STORAGE_KEY = 'metar_efb_notams_v1';
   const STARTER_AIRPORTS = ['LTFM', 'KJFK', 'EGLL', 'UUWW', 'LTCD', 'LTBA'];
 
   // Uygulama durumu
@@ -14,6 +15,7 @@
     bundles: [],           // Analiz edilen meydan paketleri (1..4)
     activeIcao: null,      // Seçili meydan
     runwayMode: 'forecast',// 'forecast' | 'metar'
+    notamFilter: 'all',    // 'all' | 'active' | 'critical' | 'high' | 'medium'
     favorites: ['LTFM', 'KJFK'],
     recents: [],
     preset: 'A320',
@@ -22,6 +24,36 @@
     chartPoints: [],
     hoveredPointIndex: -1,
   };
+
+  function loadAllSavedNotams() {
+    try {
+      const raw = localStorage.getItem(NOTAM_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function loadSavedNotams(icao) {
+    const all = loadAllSavedNotams();
+    return all[icao] || null;
+  }
+
+  function saveNotams(icao, rawText, isSample = false) {
+    try {
+      const all = loadAllSavedNotams();
+      all[icao] = { rawText, isSample, savedAt: new Date().toISOString() };
+      localStorage.setItem(NOTAM_STORAGE_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  function clearSavedNotams(icao) {
+    try {
+      const all = loadAllSavedNotams();
+      delete all[icao];
+      localStorage.setItem(NOTAM_STORAGE_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
 
   // ── Güvenli HTML Kaçış Yardımcısı (XSS Koruması) ──
   function esc(val) {
@@ -298,9 +330,10 @@
             if (!grp.metarLines.length) {
               throw new Error(`${icao}: METAR bülteni bulunamadı.`);
             }
-            const [rwyData, datisData] = await Promise.all([
+            const [rwyData, datisData, notamData] = await Promise.all([
               fetchJsonSafe(`/api/runways?airport=${encodeURIComponent(icao)}`),
               fetchJsonSafe(`/api/datis?airport=${encodeURIComponent(icao)}`),
+              fetchJsonSafe(`/api/notam?airport=${encodeURIComponent(icao)}`),
             ]);
 
             const runways = rwyData?.runways || [];
@@ -329,6 +362,33 @@
               limits: state.limits,
               conditionOverride: state.conditionOverride,
             });
+
+            // NOTAM: Önce canlı API (varsa), yoksa kullanıcının bu meydan için kaydettiği metin
+            let notamRawText = '';
+            let notamSourceKind = 'none';
+            let notamSourceLabel = '';
+            if (notamData && notamData.available && notamData.rawText) {
+              notamRawText = notamData.rawText;
+              notamSourceKind = 'live';
+              notamSourceLabel = notamData.source || 'Canlı NOTAM API';
+            } else {
+              const saved = loadSavedNotams(icao);
+              if (saved && saved.rawText) {
+                notamRawText = saved.rawText;
+                notamSourceKind = saved.isSample ? 'sample' : 'manual';
+                notamSourceLabel = saved.isSample ? 'Örnek NOTAM (Test Verisi)' : 'Manuel Yapıştırılan NOTAM';
+              }
+            }
+            bundle.notam = {
+              api: notamData || { airport: icao, available: false, reason: 'unavailable', portals: [] },
+              rawText: notamRawText,
+              sourceKind: notamSourceKind,
+              sourceLabel: notamSourceLabel,
+              analysis: notamRawText
+                ? Engine.parseAndAnalyzeNotams(notamRawText, icao, bundle.targetDate)
+                : null,
+            };
+
             bundles.push(bundle);
           } catch (e) {
             errors.push(e.message);
@@ -451,6 +511,7 @@
     renderOperationalAlerts(b);
     renderAirportHero(b);
     renderDatisCard(b);
+    renderNotamCard(b);
     renderForecastCard(b);
     renderMeteoOpsCard(b);
     renderRunwaySection(b);
@@ -493,6 +554,18 @@
 
     if (b.densityAlt && b.densityAlt.deltaAboveField >= 2200) {
       warnings.push(`Yüksek Yoğunluk İrtifası (${b.densityAlt.densityAltFt.toLocaleString('tr-TR')} ft): Kalkış koşusu yaklaşık +%${b.densityAlt.takeoffRollIncreasePct} uzar.`);
+    }
+
+    if (b.notam && b.notam.analysis) {
+      const na = b.notam.analysis;
+      const prefix = b.notam.sourceKind === 'sample' ? 'NOTAM (Örnek): ' : 'NOTAM: ';
+      if (na.closedRunways.length > 0) {
+        warnings.push(`${prefix}Kapalı pist bildirimi — RWY ${na.closedRunways.join(', ')} (hedef saatte aktif).`);
+      }
+      const critNonRwy = na.highlights.filter((h) => h.severity === 'critical' && h.categoryLabel !== 'Pist Kapalı');
+      for (const h of critNonRwy.slice(0, 2)) {
+        warnings.push(`${prefix}[${h.id}] ${h.categoryLabel} — ${h.summary}`);
+      }
     }
 
     if (warnings.length === 0) {
@@ -543,6 +616,140 @@
   }
 
   // ── Canlı D-ATIS Paneli ──
+  // ── NOTAM Analizi & Öne Çıkan Noktalar Kartı ──
+  function renderNotamCard(b) {
+    const card = document.getElementById('notamCard');
+    if (!card) return;
+    const nState = b.notam || { api: { portals: [] }, rawText: '', sourceKind: 'none', sourceLabel: '', analysis: null };
+    const analysis = nState.analysis;
+    const portals = (nState.api && Array.isArray(nState.api.portals)) ? nState.api.portals : [];
+
+    const sevLabel = (sev) => {
+      if (sev === 'critical') return 'KRİTİK';
+      if (sev === 'high') return 'YÜKSEK';
+      if (sev === 'medium') return 'ORTA';
+      return 'BİLGİ';
+    };
+
+    let badgeClass = 'notam-source-badge';
+    let badgeText = 'NOTAM Yok / Manuel Giriş';
+    if (nState.sourceKind === 'live') { badgeClass += ' live'; badgeText = `● ${nState.sourceLabel}`; }
+    else if (nState.sourceKind === 'manual') { badgeClass += ' manual'; badgeText = `📋 ${nState.sourceLabel}`; }
+    else if (nState.sourceKind === 'sample') { badgeClass += ' sample'; badgeText = `🧪 ${nState.sourceLabel}`; }
+
+    let bodyHtml = '';
+    if (analysis) {
+      const c = analysis.counts;
+      const filter = state.notamFilter || 'all';
+      const filtered = analysis.notams.filter((it) => {
+        if (filter === 'active') return it.activeAtTarget;
+        if (filter === 'critical') return it.severity === 'critical';
+        if (filter === 'high') return it.severity === 'high';
+        if (filter === 'medium') return it.severity === 'medium';
+        return true;
+      });
+
+      const statsHtml = `
+        <div class="notam-summary-grid">
+          <div class="notam-stat sev-active"><div class="ns-label">Hedef Saatte Aktif</div><div class="ns-val">${c.activeAtTarget} / ${c.total}</div></div>
+          <div class="notam-stat sev-critical"><div class="ns-label">Kritik</div><div class="ns-val">${c.critical}</div></div>
+          <div class="notam-stat sev-high"><div class="ns-label">Yüksek</div><div class="ns-val">${c.high}</div></div>
+          <div class="notam-stat sev-medium"><div class="ns-label">Orta</div><div class="ns-val">${c.medium}</div></div>
+          <div class="notam-stat"><div class="ns-label">İptal (NOTAMC)</div><div class="ns-val">${c.cancelled}</div></div>
+        </div>`;
+
+      const highlightsHtml = analysis.highlights.length > 0
+        ? `
+          <div class="notam-highlights">
+            <div class="notam-highlights-title">🚨 ${esc(b.icao)} İçin Dikkat Çeken Önemli Noktalar</div>
+            <ul class="notam-highlight-list">
+              ${analysis.highlights.map((h) => `
+                <li class="notam-highlight-item">
+                  <span class="notam-sev-badge ${esc(h.severity)}">${sevLabel(h.severity)}</span>
+                  <strong>${esc(h.categoryLabel)}:</strong>
+                  <span>${esc(h.summary)}</span>
+                  ${h.schedule ? `<span class="notam-inactive-pill">⏰ ${esc(h.schedule)}</span>` : ''}
+                  ${h.toLabel && h.toLabel !== '—' ? `<span class="notam-inactive-pill">→ ${esc(h.toLabel)}</span>` : ''}
+                </li>`).join('')}
+            </ul>
+          </div>`
+        : `<div class="notam-note">✅ Çözümlenen NOTAM'larda hedef saatte kritik veya yüksek öncelikli kısıtlama tespit edilmedi.</div>`;
+
+      const filterBtns = [
+        { id: 'all', label: `Tümü (${c.total})` },
+        { id: 'active', label: `Aktif (${c.activeAtTarget})` },
+        { id: 'critical', label: `Kritik (${analysis.notams.filter((x) => x.severity === 'critical').length})` },
+        { id: 'high', label: `Yüksek (${analysis.notams.filter((x) => x.severity === 'high').length})` },
+        { id: 'medium', label: `Orta (${analysis.notams.filter((x) => x.severity === 'medium').length})` },
+      ];
+
+      const listHtml = filtered.length > 0
+        ? `<div class="notam-list">
+            ${filtered.map((it) => `
+              <div class="notam-item ${esc(it.severity)} ${it.activeAtTarget ? '' : 'inactive'}">
+                <div class="notam-item-head">
+                  <span class="notam-sev-badge ${esc(it.severity)}">${sevLabel(it.severity)}</span>
+                  <span class="notam-id">${esc(it.id)}</span>
+                  <span class="notam-cat">${esc(it.categoryLabel)}</span>
+                  ${!it.activeAtTarget ? '<span class="notam-inactive-pill">Hedef Saatte Pasif</span>' : ''}
+                  ${it.qCode ? `<span class="notam-inactive-pill">${esc(it.qCode)}</span>` : ''}
+                  <span class="notam-window">${esc(it.fromLabel)} → ${esc(it.toLabel)}</span>
+                </div>
+                <div class="notam-item-summary">${esc(it.summary)}</div>
+                ${(it.schedule || it.lower || it.upper) ? `
+                  <div class="notam-item-meta">
+                    ${it.schedule ? `⏰ Çizelge: ${esc(it.schedule)}` : ''}
+                    ${(it.lower || it.upper) ? ` · İrtifa: ${esc(it.lower || 'SFC')}–${esc(it.upper || 'UNL')}` : ''}
+                  </div>` : ''}
+                <details class="notam-raw-details">
+                  <summary>Ham NOTAM metnini göster</summary>
+                  <pre class="notam-raw-text">${esc(it.raw)}</pre>
+                </details>
+              </div>`).join('')}
+          </div>`
+        : `<div class="notam-note">Bu filtreye uyan NOTAM bulunamadı.</div>`;
+
+      bodyHtml = statsHtml + highlightsHtml + `
+        <div class="notam-filter-bar" role="group" aria-label="NOTAM öncelik filtresi">
+          ${filterBtns.map((f) => `<button type="button" class="notam-filter-btn ${filter === f.id ? 'active' : ''}" data-notam-filter="${f.id}">${esc(f.label)}</button>`).join('')}
+        </div>` + listHtml;
+    }
+
+    const portalLinksHtml = portals.length > 0
+      ? `<div class="notam-portals">
+          ${portals.map((p) => `<a class="notam-portal-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">↗ ${esc(p.label)}</a>`).join('')}
+        </div>`
+      : '';
+
+    const apiNote = nState.api && nState.api.reason === 'provider_error'
+      ? `Canlı NOTAM servisinden veri alınamadı (${esc(nState.api.error || 'bağlantı hatası')}). Resmi portaldan kopyalayıp aşağıya yapıştırabilirsiniz.`
+      : `Resmi NOTAM servisleri anahtar gerektirdiğinden canlı otomatik çekim için sunucuda opsiyonel olarak <code>AVWX_API_TOKEN</code>, <code>NOTAMIFY_API_KEY</code>, <code>AUTOROUTER_TOKEN</code> veya <code>FAA_NOTAM_CLIENT_ID</code>/<code>FAA_NOTAM_CLIENT_SECRET</code> tanımlanabilir. Alternatif olarak <strong>${esc(b.icao)}</strong> NOTAM metnini aşağıya yapıştırıp anında çözümleyebilirsiniz:`;
+
+    const inputPanelInner = `
+      <div class="notam-input-panel">
+        <div class="notam-note">${apiNote}</div>
+        ${portalLinksHtml}
+        <textarea id="notamRawInput" class="notam-textarea" placeholder="Örn:&#10;A1042/26 NOTAMN&#10;Q) LTBB/QMRLC/IV/NBO/A/000/999/...&#10;A) ${esc(b.icao)} B) 2612240800 C) 2612250400&#10;E) RWY 17L/35R CLSD DUE TO MAINTENANCE.">${esc(nState.rawText || '')}</textarea>
+        <div class="notam-actions">
+          <button type="button" class="btn-accent-sm" id="btnParseNotam">⚡ NOTAM'ları Analiz Et</button>
+          <button type="button" class="btn-ghost btn-sm" id="btnSampleNotam">🧪 Örnek NOTAM Yükle</button>
+          ${nState.rawText ? '<button type="button" class="btn-ghost btn-sm" id="btnClearNotam">🗑️ Temizle</button>' : ''}
+        </div>
+      </div>`;
+
+    const inputSection = analysis
+      ? `<details class="notam-raw-details"><summary>✏️ NOTAM metnini düzenle / yeni NOTAM yapıştır</summary><div style="margin-top:8px">${inputPanelInner}</div></details>`
+      : inputPanelInner;
+
+    card.innerHTML = `
+      <div class="notam-head">
+        <h2>📋 NOTAM Analizi &amp; Dikkat Çeken Noktalar (${esc(b.icao)})</h2>
+        <span class="${badgeClass}">${esc(badgeText)}</span>
+      </div>
+      ${bodyHtml}
+      ${inputSection}`;
+  }
+
   function renderDatisCard(b) {
     const card = document.getElementById('datisCard');
     const d = b.datis;
@@ -1640,6 +1847,9 @@
       rec ? `• En Uygun Pist (${state.limits.label}): RWY ${rec.end.ident} (HW ${rec.comp.headwind} kt, XW ${rec.comp.crosswind} kt, Limit Aşım Olasılığı %${rec.probXwExceed})` : '',
       b.densityAlt ? `• Yoğunluk İrtifası: ${b.densityAlt.densityAltFt} ft (PA ${b.densityAlt.pressureAltFt} ft, ISA ${b.densityAlt.isaDevC >= 0 ? '+' : ''}${b.densityAlt.isaDevC}°C)` : '',
       b.datis.available ? `• Canlı D-ATIS (${b.datis.source}): İniş [${b.datis.arrRunways.join(',') || '—'}] / Kalkış [${b.datis.depRunways.join(',') || '—'}]` : '• Canlı D-ATIS: Mevcut değil',
+      (b.notam && b.notam.analysis && b.notam.analysis.highlights.length > 0)
+        ? `• Öne Çıkan NOTAM'lar (${b.notam.sourceKind === 'sample' ? 'Örnek' : b.notam.analysis.counts.activeAtTarget + ' aktif'}): ${b.notam.analysis.highlights.slice(0, 3).map((h) => `[${h.id}] ${h.categoryLabel}`).join('; ')}`
+        : '',
       `• Son METAR: ${b.lastMetar.raw}`,
     ].filter(Boolean);
 
@@ -1746,6 +1956,73 @@
       if (!Number.isFinite(h)) return;
       document.getElementById('timeInput').value = `${String(h).padStart(2, '0')}:00`;
       analyze();
+    });
+
+    // NOTAM Kartı Etkileşimleri (Filtre, Analiz Et, Örnek Yükle, Temizle)
+    document.getElementById('notamCard').addEventListener('click', (e) => {
+      const b = getActiveBundle();
+      if (!b) return;
+
+      const filterBtn = e.target.closest('[data-notam-filter]');
+      if (filterBtn) {
+        state.notamFilter = filterBtn.getAttribute('data-notam-filter') || 'all';
+        renderNotamCard(b);
+        return;
+      }
+
+      if (e.target.closest('#btnParseNotam')) {
+        const ta = document.getElementById('notamRawInput');
+        const text = ta ? ta.value.trim() : '';
+        if (!text) {
+          showToast('Lütfen önce analiz edilecek NOTAM metnini yapıştırın.');
+          return;
+        }
+        saveNotams(b.icao, text, false);
+        b.notam = {
+          ...(b.notam || {}),
+          rawText: text,
+          sourceKind: 'manual',
+          sourceLabel: 'Manuel Yapıştırılan NOTAM',
+          analysis: Engine.parseAndAnalyzeNotams(text, b.icao, b.targetDate),
+        };
+        state.notamFilter = 'all';
+        renderOperationalAlerts(b);
+        renderNotamCard(b);
+        showToast(`📋 ${b.notam.analysis.counts.total} NOTAM analiz edildi.`);
+        return;
+      }
+
+      if (e.target.closest('#btnSampleNotam')) {
+        const sampleText = Engine.generateSampleNotamText(b.icao, b.runways);
+        saveNotams(b.icao, sampleText, true);
+        b.notam = {
+          ...(b.notam || {}),
+          rawText: sampleText,
+          sourceKind: 'sample',
+          sourceLabel: 'Örnek NOTAM (Test Verisi)',
+          analysis: Engine.parseAndAnalyzeNotams(sampleText, b.icao, b.targetDate),
+        };
+        state.notamFilter = 'all';
+        renderOperationalAlerts(b);
+        renderNotamCard(b);
+        showToast(`🧪 ${b.icao} için örnek NOTAM verisi yüklendi.`);
+        return;
+      }
+
+      if (e.target.closest('#btnClearNotam')) {
+        clearSavedNotams(b.icao);
+        b.notam = {
+          ...(b.notam || {}),
+          rawText: '',
+          sourceKind: 'none',
+          sourceLabel: '',
+          analysis: null,
+        };
+        state.notamFilter = 'all';
+        renderOperationalAlerts(b);
+        renderNotamCard(b);
+        showToast(`🗑️ ${b.icao} NOTAM verisi temizlendi.`);
+      }
     });
 
     // Çoklu meydan sekme / tablo tıklamaları + Klavye ok tuşu erişilebilirliği

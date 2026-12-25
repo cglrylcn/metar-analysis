@@ -1073,6 +1073,12 @@ footer { text-align: center; padding: 24px 0; color: var(--text2); font-size: 0.
 }
 
 /* Dedicated D-ATIS & METAR Panel */
+.dm-input-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  align-items: end;
+}
 .dm-header {
   display: flex;
   justify-content: space-between;

@@ -15,6 +15,7 @@
     bundles: [],           // Analiz edilen meydan paketleri (1..4)
     activeIcao: null,      // Seçili meydan
     activeView: 'full',    // 'full' | 'datis-metar'
+    quickDmBundle: null,   // Sadece D-ATIS & METAR sekmesinde çekilen hızlı sorgu sonucu
     runwayMode: 'forecast',// 'forecast' | 'metar'
     notamFilter: 'all',    // 'all' | 'active' | 'critical' | 'high' | 'medium'
     favorites: ['LTFM', 'KJFK'],
@@ -410,6 +411,7 @@
 
       state.bundles = bundles;
       state.activeIcao = bundles[0].icao;
+      state.quickDmBundle = null;
       addRecent(primary);
       updateUrlParams(false);
 
@@ -504,6 +506,79 @@
       </div>`;
   }
 
+  function getActiveDatisMetarBundle() {
+    return state.quickDmBundle || getActiveBundle();
+  }
+
+  // ── Hızlı D-ATIS & METAR Sorgusu (Tam Analiz Gerektirmez) ──
+  async function fetchQuickDatisMetar(icaoOverride) {
+    const input = document.getElementById('dmAirportInput');
+    const errBox = document.getElementById('dmErrorBox');
+    const loadingBox = document.getElementById('dmLoadingBox');
+    const fetchBtn = document.getElementById('dmFetchBtn');
+
+    const icao = String(icaoOverride || input?.value || '').trim().toUpperCase();
+    if (input && icao) input.value = icao;
+
+    if (!/^[A-Z0-9]{3,4}$/.test(icao)) {
+      if (errBox) errBox.innerHTML = `<div class="error-msg">Lütfen geçerli bir ICAO kodu girin (örn: LTFM, KJFK).</div>`;
+      return;
+    }
+
+    if (errBox) errBox.innerHTML = '';
+    if (loadingBox) loadingBox.style.display = 'block';
+    if (fetchBtn) fetchBtn.disabled = true;
+
+    try {
+      const [metarResp, datisData, rwyData] = await Promise.all([
+        fetch(`/api/metar?ids=${encodeURIComponent(icao)}&hours=12&taf=false`),
+        fetchJsonSafe(`/api/datis?airport=${encodeURIComponent(icao)}`),
+        fetchJsonSafe(`/api/runways?airport=${encodeURIComponent(icao)}`),
+      ]);
+
+      if (!metarResp.ok) {
+        const msg = await metarResp.text();
+        throw new Error(msg || `METAR API hatası: ${metarResp.status}`);
+      }
+
+      const rawMetar = await metarResp.text();
+      if (!rawMetar.trim() || rawMetar.includes('<!DOCTYPE')) {
+        throw new Error(`"${icao}" için METAR verisi bulunamadı. ICAO kodunu kontrol edin.`);
+      }
+
+      const byAirport = Engine.splitMetarTafByAirport(rawMetar, [icao]);
+      const metarLines = (byAirport[icao] || { metarLines: [] }).metarLines;
+      if (!metarLines.length) {
+        throw new Error(`"${icao}" için güncel METAR bülteni bulunamadı.`);
+      }
+
+      const metars = metarLines.map((line) => Engine.parseFullMetar(line)).filter(Boolean);
+      if (!metars.length) {
+        throw new Error(`"${icao}" METAR verisi ayrıştırılamadı.`);
+      }
+      metars.sort((a, b) => a.date - b.date);
+
+      const bundle = {
+        icao,
+        meta: rwyData?.meta || { icao },
+        datis: Engine.analyzeDatisReports(datisData),
+        metars,
+        lastMetar: metars[metars.length - 1],
+      };
+
+      state.quickDmBundle = bundle;
+      state.recents = [icao, ...state.recents.filter((x) => x !== icao)].slice(0, 6);
+      savePrefs();
+      renderQuickBar();
+      renderDatisMetarView(bundle);
+    } catch (err) {
+      if (errBox) errBox.innerHTML = `<div class="error-msg">❌ ${esc(err.message || 'Veri alınamadı.')}</div>`;
+    } finally {
+      if (loadingBox) loadingBox.style.display = 'none';
+      if (fetchBtn) fetchBtn.disabled = false;
+    }
+  }
+
   // ── Görünüm Sekmesi Değiştirici (Tam Brifing / D-ATIS & METAR) ──
   function setActiveView(view, opts = {}) {
     const nextView = view === 'datis-metar' ? 'datis-metar' : 'full';
@@ -532,7 +607,15 @@
       activeTab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
 
-    if (!isDm) {
+    if (isDm) {
+      const active = getActiveDatisMetarBundle();
+      const dmInput = document.getElementById('dmAirportInput');
+      if (dmInput && !dmInput.value.trim()) {
+        const fallback = active?.icao || document.getElementById('airportInput')?.value.trim().toUpperCase() || '';
+        if (fallback) dmInput.value = fallback;
+      }
+      if (active) renderDatisMetarView(active);
+    } else {
       const b = getActiveBundle();
       if (b) {
         requestAnimationFrame(() => {
@@ -2065,8 +2148,14 @@
     document.getElementById('quickBar').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-quick-icao]');
       if (!btn) return;
-      document.getElementById('airportInput').value = btn.getAttribute('data-quick-icao');
-      analyze();
+      const icao = btn.getAttribute('data-quick-icao');
+      if (state.activeView === 'datis-metar') {
+        document.getElementById('dmAirportInput').value = icao;
+        fetchQuickDatisMetar(icao);
+      } else {
+        document.getElementById('airportInput').value = icao;
+        analyze();
+      }
     });
 
     document.getElementById('aircraftPreset').addEventListener('change', (e) => {
@@ -2219,12 +2308,17 @@
     document.getElementById('fullBriefingPanel').addEventListener('beforematch', () => setActiveView('full', { scrollTab: false }));
     document.getElementById('datisMetarPanel').addEventListener('beforematch', () => setActiveView('datis-metar', { scrollTab: false }));
 
-    // D-ATIS & METAR sekmesi içi aksiyonlar
+    // D-ATIS & METAR sekmesi içi hızlı sorgu & aksiyonlar
+    document.getElementById('dmFetchBtn').addEventListener('click', () => fetchQuickDatisMetar());
+    document.getElementById('dmAirportInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') fetchQuickDatisMetar();
+    });
     document.getElementById('datisMetarContent').addEventListener('click', (e) => {
+      const active = getActiveDatisMetarBundle();
       if (e.target.closest('#btnCopyDatisMetar')) {
-        copyDatisMetarText(getActiveBundle());
-      } else if (e.target.closest('#btnRefreshDatisMetar')) {
-        analyze();
+        copyDatisMetarText(active);
+      } else if (e.target.closest('#btnRefreshDatisMetar') && active) {
+        fetchQuickDatisMetar(active.icao);
       }
     });
 

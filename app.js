@@ -14,6 +14,7 @@
   const state = {
     bundles: [],           // Analiz edilen meydan paketleri (1..4)
     activeIcao: null,      // Seçili meydan
+    activeView: 'full',    // 'full' | 'datis-metar'
     runwayMode: 'forecast',// 'forecast' | 'metar'
     notamFilter: 'all',    // 'all' | 'active' | 'critical' | 'high' | 'medium'
     favorites: ['LTFM', 'KJFK'],
@@ -503,6 +504,45 @@
       </div>`;
   }
 
+  // ── Görünüm Sekmesi Değiştirici (Tam Brifing / D-ATIS & METAR) ──
+  function setActiveView(view, opts = {}) {
+    const nextView = view === 'datis-metar' ? 'datis-metar' : 'full';
+    state.activeView = nextView;
+
+    const tabFull = document.getElementById('tabFullBriefing');
+    const tabDm = document.getElementById('tabDatisMetar');
+    const panelFull = document.getElementById('fullBriefingPanel');
+    const panelDm = document.getElementById('datisMetarPanel');
+
+    const isDm = nextView === 'datis-metar';
+    if (tabFull) tabFull.setAttribute('aria-selected', isDm ? 'false' : 'true');
+    if (tabDm) tabDm.setAttribute('aria-selected', isDm ? 'true' : 'false');
+
+    if (panelFull) {
+      if (isDm) panelFull.hidden = 'until-found';
+      else panelFull.removeAttribute('hidden');
+    }
+    if (panelDm) {
+      if (isDm) panelDm.removeAttribute('hidden');
+      else panelDm.hidden = 'until-found';
+    }
+
+    if (opts.scrollTab !== false) {
+      const activeTab = isDm ? tabDm : tabFull;
+      activeTab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
+    if (!isDm) {
+      const b = getActiveBundle();
+      if (b) {
+        requestAnimationFrame(() => {
+          renderChart(b);
+          drawRunwayCompass(b);
+        });
+      }
+    }
+  }
+
   // ── Seçili Meydan Tam Detay Görünümü ──
   function renderActiveAirport() {
     const b = getActiveBundle();
@@ -520,11 +560,14 @@
     renderBacktestCard(b);
     renderStatsCard(b);
     renderMetarTable(b.metars, b.targetHour);
+    renderDatisMetarView(b);
 
-    requestAnimationFrame(() => {
-      renderChart(b);
-      drawRunwayCompass(b);
-    });
+    if (state.activeView === 'full') {
+      requestAnimationFrame(() => {
+        renderChart(b);
+        drawRunwayCompass(b);
+      });
+    }
   }
 
   function renderOperationalAlerts(b) {
@@ -750,18 +793,16 @@
       ${inputSection}`;
   }
 
-  function renderDatisCard(b) {
-    const card = document.getElementById('datisCard');
+  function buildDatisHtml(b) {
     const d = b.datis;
 
     if (!d || !d.available) {
       const freqNote = b.meta.freqs ? ` Yayınlanan frekanslar: <strong>${esc(b.meta.freqs)}</strong>.` : '';
-      card.innerHTML = `
+      return `
         <h2>📻 Canlı D-ATIS (Dijital ATIS Veri Hattı)</h2>
         <div style="font-size:0.84rem;color:var(--text2);background:var(--bg);padding:12px 14px;border-radius:8px;border:1px solid var(--surface2);">
           ℹ️ <strong>${esc(b.icao)}</strong> için aktif dijital D-ATIS (FAA SWIM veya ACARS) yayını bulunamadı. Bu meydan yalnızca VHF sesli ATIS yayınlıyor olabilir veya son saatlerde ACARS üzerinden sorgulanmamış olabilir.${freqNote}
         </div>`;
-      return;
     }
 
     const boxes = d.reports
@@ -809,12 +850,122 @@
       })
       .join('');
 
-    card.innerHTML = `
+    return `
       <h2>
         <span>📻 Canlı D-ATIS Yayını (${esc(b.icao)})</span>
         <span class="tag tag-calm">Kaynak: ${esc(d.source)}</span>
       </h2>
       <div class="datis-grid">${boxes}</div>`;
+  }
+
+  function renderDatisCard(b) {
+    const card = document.getElementById('datisCard');
+    card.innerHTML = buildDatisHtml(b);
+  }
+
+  // ── Sadece D-ATIS & METAR Görünümü ──
+  function renderDatisMetarView(b) {
+    const container = document.getElementById('datisMetarContent');
+    if (!container || !b) return;
+
+    const m = b.lastMetar;
+    const obsTime = `${String(m.utcHour).padStart(2, '0')}:${String(m.utcMin).padStart(2, '0')}Z`;
+    const windDirStr = formatWindDir(m.wind.dir, m.wind.vrb, m.wind.speed);
+    const windStr = m.wind.gust
+      ? `${windDirStr} / ${m.wind.speed}G${m.wind.gust} kt`
+      : `${windDirStr} / ${m.wind.speed} kt`;
+
+    const metarPills = [
+      `<span class="fcat-badge fcat-${esc(m.flightCat.category)}">${esc(m.flightCat.category)}</span>`,
+      `<span class="tag tag-light">🕒 ${esc(obsTime)}</span>`,
+      `<span class="tag tag-light">💨 ${esc(windStr)}</span>`,
+    ];
+    if (m.vis && m.vis.label) metarPills.push(`<span class="tag tag-light">👁️ ${esc(m.vis.label)}</span>`);
+    if (m.clouds && m.clouds.label) metarPills.push(`<span class="tag tag-light">☁️ ${esc(m.clouds.label)}</span>`);
+    if (m.wx && m.wx.tokens.length) metarPills.push(`<span class="tag tag-moderate">⛈️ ${esc(m.wx.tokens.join(' '))}</span>`);
+    if (m.tempData) metarPills.push(`<span class="tag tag-calm">🌡️ ${m.tempData.temp}° / ${m.tempData.dew}°C</span>`);
+    if (m.qnh) metarPills.push(`<span class="tag tag-light">⏱️ Q${esc(m.qnh)}</span>`);
+
+    const recent = [...b.metars].reverse().slice(1, 7);
+    const dayLabels = ['Bugün', 'Dün', '2g önce', '3g önce'];
+    const recentHtml = recent.length
+      ? `<div style="margin-top:16px;">
+          <div style="font-size:0.78rem;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;">
+            Son Önceki Gözlemler (${recent.length})
+          </div>
+          <div class="dm-recent-list">
+            ${recent.map((rm) => {
+              const rTime = `${String(rm.utcHour).padStart(2, '0')}:${String(rm.utcMin).padStart(2, '0')}Z`;
+              const rDay = rm.daysAgo < 4 ? dayLabels[rm.daysAgo] : `${rm.daysAgo}g önce`;
+              return `<div class="dm-recent-item">
+                <div class="dm-recent-meta">
+                  <span class="fcat-badge fcat-${esc(rm.flightCat.category)}" style="padding:1px 6px;font-size:0.65rem">${esc(rm.flightCat.category)}</span>
+                  <strong>${esc(rDay)} ${esc(rTime)}</strong>
+                </div>
+                <div class="dm-recent-raw">${esc(rm.raw)}</div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`
+      : '';
+
+    const datisStatusTag = b.datis && b.datis.available
+      ? `<span class="tag tag-calm">D-ATIS: ${esc(b.datis.reports.map((r) => r.code || '✓').join('/'))}</span>`
+      : '<span class="tag tag-light">D-ATIS: Yok</span>';
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="dm-header">
+          <div class="dm-header-left">
+            <span class="icao-pill">${esc(b.icao)}</span>
+            <div>
+              <h2 style="margin:0;border:none;padding:0;">${esc(b.meta.name || b.icao)}</h2>
+              <div style="font-size:0.78rem;color:var(--text2);margin-top:2px;">Sadece D-ATIS &amp; METAR Görünümü${b.meta.freqs ? ` · ${esc(b.meta.freqs)}` : ''}</div>
+            </div>
+            <span class="fcat-badge fcat-${esc(m.flightCat.category)}">${esc(m.flightCat.category)}</span>
+            ${datisStatusTag}
+          </div>
+          <div class="dm-header-actions">
+            <button type="button" class="btn-ghost" id="btnCopyDatisMetar">📋 D-ATIS &amp; METAR Kopyala</button>
+            <button type="button" class="btn-ghost" id="btnRefreshDatisMetar">🔄 Yenile</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">${buildDatisHtml(b)}</div>
+
+      <div class="card">
+        <h2>
+          <span>📡 Son METAR / SPECI (${esc(b.icao)})</span>
+          <span class="tag tag-light">${esc(obsTime)}</span>
+        </h2>
+        <div class="dm-pills">${metarPills.join('')}</div>
+        <div class="dm-metar-raw">${esc(m.raw)}</div>
+        ${recentHtml}
+      </div>`;
+  }
+
+  function copyDatisMetarText(b) {
+    if (!b) return;
+    const lines = [`=== ${b.icao} D-ATIS & METAR ===`];
+    if (b.datis && b.datis.available && b.datis.reports.length) {
+      for (const rep of b.datis.reports) {
+        const label = rep.type === 'arrival' ? 'ARRIVAL D-ATIS' : rep.type === 'departure' ? 'DEPARTURE D-ATIS' : 'D-ATIS';
+        lines.push('', `[${label}${rep.code ? ` INFO ${rep.code}` : ''}]`, rep.raw);
+      }
+    } else {
+      lines.push('', '[D-ATIS]', 'Aktif dijital D-ATIS yayını bulunamadı.');
+    }
+    lines.push('', '[SON METAR / SPECI]', b.lastMetar.raw);
+    const text = lines.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => showToast(`📋 ${b.icao} D-ATIS & METAR panoya kopyalandı.`),
+        () => showToast('⚠️ Panoya kopyalanamadı.')
+      );
+    } else {
+      showToast('⚠️ Tarayıcı panoya kopyalamayı desteklemiyor.');
+    }
   }
 
   // ── 3'lü Hibrit Tahmin, %80 Belirsizlik Bandı & Olasılıklar Kartı ──
@@ -2049,6 +2200,32 @@
       renderComparisonAndTabs();
       renderActiveAirport();
       document.querySelector(`[data-select-icao="${state.activeIcao}"]`)?.focus();
+    });
+
+    // Görünüm sekmeleri (Tam Brifing / Sadece D-ATIS & METAR)
+    const viewTabsBar = document.getElementById('viewTabsBar');
+    viewTabsBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-view]');
+      if (!btn) return;
+      setActiveView(btn.getAttribute('data-view'));
+    });
+    viewTabsBar.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = state.activeView === 'full' ? 'datis-metar' : 'full';
+      setActiveView(next);
+      document.querySelector(`#viewTabsBar [data-view="${next}"]`)?.focus();
+    });
+    document.getElementById('fullBriefingPanel').addEventListener('beforematch', () => setActiveView('full', { scrollTab: false }));
+    document.getElementById('datisMetarPanel').addEventListener('beforematch', () => setActiveView('datis-metar', { scrollTab: false }));
+
+    // D-ATIS & METAR sekmesi içi aksiyonlar
+    document.getElementById('datisMetarContent').addEventListener('click', (e) => {
+      if (e.target.closest('#btnCopyDatisMetar')) {
+        copyDatisMetarText(getActiveBundle());
+      } else if (e.target.closest('#btnRefreshDatisMetar')) {
+        analyze();
+      }
     });
 
     document.getElementById('btnShareLink').addEventListener('click', () => updateUrlParams(true));

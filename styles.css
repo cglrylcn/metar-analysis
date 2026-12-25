@@ -1030,6 +1030,119 @@ footer { text-align: center; padding: 24px 0; color: var(--text2); font-size: 0.
 }
 .btn-accent-sm:hover { opacity: 0.92; }
 
+/* View Mode Tabs (Tam Brifing / D-ATIS & METAR) */
+.view-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--surface2);
+  border-radius: 10px;
+  padding: 5px 8px;
+  margin-bottom: 16px;
+}
+.view-tab {
+  position: relative;
+  flex: none;
+  background: transparent;
+  border: none;
+  color: var(--text2);
+  padding: 9px 16px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  transition: color 0.15s, background 0.15s;
+}
+.view-tab:hover { color: var(--text); background: rgba(56, 189, 248, 0.06); }
+.view-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.view-tab[aria-selected="true"] {
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.1);
+}
+.view-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0 10px;
+  border-block-end: 3px solid var(--accent);
+}
+
+/* Dedicated D-ATIS & METAR Panel */
+.dm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.dm-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dm-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dm-metar-raw {
+  font-family: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+  font-size: 0.94rem;
+  font-weight: 600;
+  background: #070c17;
+  padding: 14px 16px;
+  border-radius: 8px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--green);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+.dm-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+.dm-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.dm-recent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg);
+  border: 1px solid var(--surface2);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.dm-recent-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--text2);
+}
+.dm-recent-raw {
+  font-family: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+  word-break: break-word;
+}
+
 /* ── PDF / Yazdırma (Dispatch Briefing Sheet) Stili ── */
 @media print {
   :root {

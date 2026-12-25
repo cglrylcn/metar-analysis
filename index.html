@@ -87,6 +87,13 @@
     <div class="card" id="comparisonCard" style="display:none"></div>
     <div class="airport-tabs-bar" id="airportTabsBar" role="tablist" aria-label="Analiz edilen meydanlar" style="display:none"></div>
 
+    <!-- Görünüm Sekmeleri (Tam Brifing / Sadece D-ATIS & METAR) -->
+    <div class="view-tabs-bar" id="viewTabsBar" role="tablist" aria-label="Brifing görünüm sekmeleri">
+      <button type="button" role="tab" id="tabFullBriefing" class="view-tab" data-view="full" aria-selected="true">📊 Tam Brifing</button>
+      <button type="button" role="tab" id="tabDatisMetar" class="view-tab" data-view="datis-metar" aria-selected="false">📻 D-ATIS &amp; METAR</button>
+    </div>
+
+    <div id="fullBriefingPanel" role="tabpanel" aria-labelledby="tabFullBriefing">
     <!-- Operasyonel Limit & Rüzgar Kesmesi Uyarı Bandı -->
     <div id="operationalAlertsBox"></div>
 
@@ -163,6 +170,12 @@
       </summary>
       <div tabindex="0" role="region" aria-label="Son 72 saatlik METAR tablosu" class="table-scroll" id="metarTableContainer"></div>
     </details>
+    </div>
+
+    <!-- Sadece D-ATIS & METAR Sekmesi -->
+    <div id="datisMetarPanel" role="tabpanel" aria-labelledby="tabDatisMetar" hidden="until-found">
+      <div id="datisMetarContent"></div>
+    </div>
   </div>
 
   <footer>

@@ -304,6 +304,7 @@
     readLimitsFromInputs();
     const allAirports = [primary, ...alts];
 
+    stopSummarySpeech();
     hideError();
     showLoading(true);
     document.getElementById('results').style.display = 'none';
@@ -608,6 +609,7 @@
     }
 
     if (isDm) {
+      stopSummarySpeech();
       const active = getActiveDatisMetarBundle();
       const dmInput = document.getElementById('dmAirportInput');
       if (dmInput && !dmInput.value.trim()) {
@@ -631,6 +633,7 @@
     const b = getActiveBundle();
     if (!b) return;
 
+    renderExecutiveSummary(b);
     renderOperationalAlerts(b);
     renderAirportHero(b);
     renderDatisCard(b);
@@ -651,6 +654,544 @@
         drawRunwayCompass(b);
       });
     }
+  }
+
+  // ── Kısa Özet (Tahmin & Analiz) + Sesli Oynatma (Web Speech API) ──
+  const speechState = {
+    supported: typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window,
+    status: 'idle', // 'idle' | 'playing' | 'paused'
+    rate: 1.0,
+    icao: null,
+    utterance: null,
+    errorMsg: '',
+  };
+
+  function pickTurkishVoice() {
+    if (!speechState.supported) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    return (
+      voices.find((v) => /^tr[-_]TR$/i.test(v.lang)) ||
+      voices.find((v) => /^tr\b/i.test(v.lang)) ||
+      null
+    );
+  }
+
+  function formatDirForSpeech(dir, vrb, speed) {
+    if (speed === 0) return 'sakin';
+    if (vrb || dir === null || dir === undefined) return 'değişken yönlü';
+    return `${String(Math.round(dir)).padStart(3, '0')} derece`;
+  }
+
+  function analyzeMetarConditions(b) {
+    const lm = b.lastMetar;
+    const clouds = lm.clouds;
+    const wx = lm.wx;
+    const td = lm.tempData;
+    const qnh = lm.qnh;
+    const dQnh = b.qnhTrend?.dQnh;
+
+    // 1) Bulutluluk
+    let cloudValue = 'Veri Yok';
+    let cloudNote = 'METAR bulut bilgisi yok.';
+    let cloudSpeech = 'Bulut bilgisi bulunmuyor.';
+    let cloudTone = 'neutral';
+    if (clouds) {
+      if (clouds.hasCB) {
+        cloudValue = clouds.ceilingFt !== null ? `Tavan ${clouds.ceilingFt.toLocaleString('tr-TR')} ft · CB` : 'CB (Kümülonimbus)';
+        cloudNote = 'Konvektif CB bulutu: türbülans ve oraj riski.';
+        cloudSpeech = `Bulutluluk: ${clouds.ceilingFt !== null ? `${clouds.ceilingFt} fit tavanlı, ` : ''}kümülonimbus bulutu mevcut; türbülans ve oraj riski var.`;
+        cloudTone = 'alert';
+      } else if (clouds.ceilingFt !== null) {
+        cloudValue = `Tavan ${clouds.ceilingFt.toLocaleString('tr-TR')} ft`;
+        if (clouds.ceilingFt < 1000) {
+          cloudNote = 'Çok alçak tavan (IFR/LIFR etkili).';
+          cloudTone = 'alert';
+        } else if (clouds.ceilingFt < 3000) {
+          cloudNote = 'Alçak bulut tabanı (MVFR eğilimi).';
+          cloudTone = 'warn';
+        } else {
+          cloudNote = 'Orta/yüksek bulut tavanı, görüşe belirgin engel yok.';
+          cloudTone = 'ok';
+        }
+        cloudSpeech = `Bulutluluk: tavan ${clouds.ceilingFt} fit. ${cloudNote}`;
+      } else if (clouds.layers && clouds.layers.length > 0) {
+        const l0 = clouds.layers[0];
+        cloudValue = `${l0.cover}${l0.heightFt ? ` ${l0.heightFt.toLocaleString('tr-TR')} ft` : ''}`;
+        cloudNote = clouds.hasTCU
+          ? 'TCU gelişimi var; sağanak/türbülans izlenmeli.'
+          : 'Tavan oluşmamış, parçalı/az bulutlu.';
+        cloudSpeech = `Bulutluluk: tavan yok, ${l0.cover}${l0.heightFt ? ` ${l0.heightFt} fit` : ''}. ${cloudNote}`;
+        cloudTone = clouds.hasTCU ? 'warn' : 'ok';
+      } else if (clouds.clear) {
+        cloudValue = 'Açık / CAVOK';
+        cloudNote = 'Belirgin bulutluluk yok.';
+        cloudSpeech = 'Bulutluluk: gökyüzü açık.';
+        cloudTone = 'ok';
+      } else {
+        cloudValue = clouds.label || 'Belirtilmedi';
+        cloudNote = 'Gözlemde bulut katmanı raporlanmamış.';
+        cloudSpeech = 'Bulutluluk belirtilmemiş.';
+      }
+    }
+
+    // 2) Yağış / Hadise
+    let wxValue = 'Yağış Yok (NSW)';
+    let wxNote = 'Kuru görünüm, aktif yağış raporlanmamış.';
+    let wxSpeech = 'Yağış veya belirgin hava hadisesi yok.';
+    let wxTone = 'ok';
+    if (wx && wx.tokens && wx.tokens.length > 0) {
+      wxValue = wx.summary;
+      if (wx.convective) {
+        wxNote = 'Konvektif hadise (oraj/squall/dolu) etkili.';
+        wxTone = 'alert';
+      } else if (wx.freezing) {
+        wxNote = 'Donan yağış: şiddetli buzlanma ve kaygan pist riski!';
+        wxTone = 'alert';
+      } else if (wx.contaminated) {
+        wxNote = 'Kar/buz içerikli yağış: pist yüzeyi kontamine olabilir.';
+        wxTone = 'alert';
+      } else if (wx.wetRunway) {
+        wxNote = 'Yağış mevcut: pist ıslak, frenleme mesafesi uzar.';
+        wxTone = 'warn';
+      } else if (wx.lowVis) {
+        wxNote = 'Görüş düşüren sis/pus mevcut.';
+        wxTone = 'warn';
+      } else {
+        wxNote = 'Gözlemde aktif hava hadisesi raporlandı.';
+        wxTone = 'warn';
+      }
+      wxSpeech = `Yağış ve hadise: ${wx.summary}. ${wxNote}`;
+    } else if (b.forecast?.nwpEval?.precipMm >= 0.4) {
+      wxValue = 'Şu an kuru';
+      wxNote = `Hedef saat için model ~${b.forecast.nwpEval.precipMm} mm yağış öngörüyor.`;
+      wxSpeech = `Şu an yağış yok ancak hedef saatte yaklaşık ${b.forecast.nwpEval.precipMm} milimetre yağış ihtimali var.`;
+      wxTone = 'warn';
+    }
+
+    // 3) Sıcaklık & Çiy Noktası
+    let tempValue = 'Veri Yok';
+    let tempNote = 'METAR sıcaklık verisi yok.';
+    let tempSpeech = 'Sıcaklık verisi bulunmuyor.';
+    let tempTone = 'neutral';
+    if (td) {
+      tempValue = `${td.temp}°C / Td ${td.dew}°C`;
+      const hints = [];
+      if (td.temp <= 0) {
+        hints.push(wx && (wx.wetRunway || wx.contaminated) ? 'buzlanma riski yüksek' : 'donma eşiğinde/altında');
+        tempTone = (wx && (wx.wetRunway || wx.contaminated)) ? 'alert' : 'warn';
+      } else if (b.densityAlt && b.densityAlt.deltaAboveField >= 1500) {
+        hints.push(`yüksek yoğunluk irtifası (+${b.densityAlt.takeoffRollIncreasePct}% kalkış)`);
+        tempTone = 'warn';
+      }
+      if (td.spread <= 2) {
+        hints.push(`çiy noktasına çok yakın (Δ${td.spread}°C), sis/alçak bulut riski`);
+        if (tempTone === 'neutral') tempTone = 'warn';
+      } else if (td.spread >= 10) {
+        hints.push(`kuru hava (Δ${td.spread}°C), gündüz termal karışım/hamle eğilimi`);
+        if (tempTone === 'neutral') tempTone = 'ok';
+      } else {
+        hints.push(`nem dengesi normal (Δ${td.spread}°C)`);
+        if (tempTone === 'neutral') tempTone = 'ok';
+      }
+      tempNote = hints.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.';
+      tempSpeech = `Sıcaklık ${td.temp} derece, çiy noktası ${td.dew} derece. ${tempNote}`;
+    }
+
+    // 4) Basınç (QNH) & 3s Eğilimi
+    let pressValue = qnh !== null ? `${qnh} hPa` : 'Veri Yok';
+    let pressNote = 'Basınç eğilimi hesaplanamadı.';
+    let pressSpeech = qnh !== null ? `Basınç ${qnh} hektopaskal.` : 'Basınç verisi bulunmuyor.';
+    let pressTone = 'neutral';
+    if (qnh !== null) {
+      const regime = qnh < 1005 ? 'alçak basınç' : qnh > 1022 ? 'yüksek basınç' : 'normal basınç';
+      if (dQnh !== null && dQnh !== undefined) {
+        if (dQnh <= -2.5) {
+          pressNote = `${regime}, hızlı düşüş (${dQnh} hPa/3s): cephe, rüzgar ve yağış artışı riski.`;
+          pressTone = 'alert';
+        } else if (dQnh <= -1.0) {
+          pressNote = `${regime}, düşme eğilimi (${dQnh} hPa/3s): bulutluluk/rüzgar artabilir.`;
+          pressTone = 'warn';
+        } else if (dQnh >= 2.5) {
+          pressNote = `${regime}, hızlı yükseliş (+${dQnh} hPa/3s): cephe arkası açılma, geçici hamle.`;
+          pressTone = 'warn';
+        } else if (dQnh >= 1.0) {
+          pressNote = `${regime}, yükselme eğilimi (+${dQnh} hPa/3s): hava kararlılaşma eğiliminde.`;
+          pressTone = 'ok';
+        } else {
+          pressNote = `${regime}, kararlı (${dQnh >= 0 ? '+' : ''}${dQnh} hPa/3s).`;
+          pressTone = 'ok';
+        }
+      } else {
+        pressNote = `${regime} rejimi.`;
+        pressTone = 'ok';
+      }
+      pressSpeech = `Basınç ${qnh} hektopaskal. ${pressNote.replace(/hPa\/3s/g, 'hektopaskal üç saatte')}`;
+    }
+
+    // Sentez kısa tahmin cümlesi (METAR dinamiklerine göre)
+    const outlookParts = [];
+    if (dQnh !== null && dQnh <= -2.5) {
+      outlookParts.push('Hızlı basınç düşüşü nedeniyle rüzgar/hamle ve yağış riskinin artması beklenir');
+    } else if (dQnh !== null && dQnh <= -1.0) {
+      outlookParts.push('Düşen basınçla birlikte bulutluluk ve rüzgarın kademeli artması olası');
+    } else if (dQnh !== null && dQnh >= 1.0) {
+      outlookParts.push('Yükselen basınç havanın daha kararlı ve açık seyretmesine işaret ediyor');
+    }
+    if (td && td.spread <= 2) {
+      outlookParts.push('düşük T−Td farkı sis veya alçak bulut oluşumunu destekliyor');
+    }
+    if (clouds?.hasCB || wx?.convective) {
+      outlookParts.push('konvektif aktivite nedeniyle ani hamle ve yön değişimi ihtimali yüksek');
+    }
+    if (td && td.temp <= 0 && wx && (wx.wetRunway || wx.contaminated)) {
+      outlookParts.push('sıfır altı sıcaklıkta yağış buzlanma riskini yükseltiyor');
+    }
+
+    const metarOutlook = outlookParts.length > 0
+      ? outlookParts.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.'
+      : 'METAR parametreleri (bulut, yağış, sıcaklık, basınç) sakin ve kararlı bir hava akışına işaret ediyor.';
+
+    return {
+      items: [
+        { icon: '☁️', label: 'Bulutluluk', value: cloudValue, note: cloudNote, tone: cloudTone },
+        { icon: '🌧️', label: 'Yağış / Hadise', value: wxValue, note: wxNote, tone: wxTone },
+        { icon: '🌡️', label: 'Sıcaklık', value: tempValue, note: tempNote, tone: tempTone },
+        { icon: '🧭', label: 'Basınç (QNH)', value: pressValue, note: pressNote, tone: pressTone },
+      ],
+      metarOutlook,
+      speechText: `${cloudSpeech} ${wxSpeech} ${tempSpeech} ${pressSpeech} Genel değerlendirme: ${metarOutlook}`,
+      hasAlert: [cloudTone, wxTone, tempTone, pressTone].includes('alert'),
+      hasWarn: [cloudTone, wxTone, tempTone, pressTone].includes('warn'),
+    };
+  }
+
+  function buildExecutiveSummary(b) {
+    const fc = b.forecast;
+    const rec = b.rwyForecastEval.recommended;
+    const utcDisplay = `${String(b.targetHour).padStart(2, '0')}:${String(b.targetMin).padStart(2, '0')} UTC`;
+    const utcSpeech = `${String(b.targetHour).padStart(2, '0')} ${String(b.targetMin).padStart(2, '0')} U T C`;
+    const dirDisp = formatWindDir(fc.dir, fc.vrb, fc.speed);
+    const condMap = { dry: 'kuru', wet: 'ıslak', contaminated: 'kontamine' };
+    const condTxt = condMap[b.effectiveCondition] || 'kuru';
+    const cat = b.targetFlightCat.category;
+    const metarEval = analyzeMetarConditions(b);
+
+    const forecastParts = [];
+    const forecastSpeechParts = [];
+
+    const gustTxt = fc.gust ? ` (hamle ${fc.gust} kt)` : '';
+    const gustSpeech = fc.gust ? `, hamle ${fc.gust} knot` : '';
+    forecastParts.push(
+      `<strong>${esc(b.icao)}</strong> için <strong>${esc(utcDisplay)}</strong> beklentisi: <strong>${esc(dirDisp)} / ${fc.speed} kt</strong>${esc(gustTxt)}, %80 aralık <strong>${fc.p10Speed}–${fc.p90Speed} kt</strong>.`
+    );
+    forecastSpeechParts.push(
+      `${b.icao} meydanı için ${utcSpeech} tahmini. Hakim rüzgar ${formatDirForSpeech(fc.dir, fc.vrb, fc.speed)}, ${fc.speed} knot${gustSpeech}. Yüzde seksen olasılıkla ${fc.p10Speed} ile ${fc.p90Speed} knot arasında.`
+    );
+
+    forecastParts.push(`Uçuş kategorisi <strong>${esc(cat)}</strong>.`);
+    forecastSpeechParts.push(`Uçuş kategorisi ${cat}.`);
+
+    forecastParts.push(esc(metarEval.metarOutlook));
+
+    if (fc.tafEval && fc.tafEval.activeTempos.length > 0) {
+      const t = fc.tafEval.activeTempos[0];
+      forecastParts.push(`Aktif TAF: <strong>${esc(t.label)}</strong>.`);
+      forecastSpeechParts.push(`Hedef saatte aktif TAF geçici durumu: ${t.label}.`);
+    } else if (fc.probGust25 >= 35) {
+      forecastParts.push(`≥25 kt hamle riski <strong>%${fc.probGust25}</strong>.`);
+      forecastSpeechParts.push(`25 knot ve üzeri hamle olasılığı yüzde ${fc.probGust25}.`);
+    }
+
+    const analysisParts = [];
+    const analysisSpeechParts = [];
+    let statusTone = metarEval.hasAlert ? 'alert' : metarEval.hasWarn ? 'warn' : 'ok';
+
+    if (b.runways.length > 0 && rec) {
+      if (rec.suitable) {
+        analysisParts.push(
+          `En uygun ${condTxt} pist <strong>RWY ${esc(rec.end.ident)}</strong> (HW ${rec.comp.headwind} kt · XW ${rec.comp.crosswind} kt${rec.probXwExceed >= 15 ? ` · aşım riski %${rec.probXwExceed}` : ''}).`
+        );
+        analysisSpeechParts.push(
+          `En uygun ${condTxt} pist ${rec.end.ident}. Kafa rüzgarı ${rec.comp.headwind} knot, yan rüzgar ${rec.comp.crosswind} knot` +
+          `${rec.probXwExceed >= 15 ? `, limit aşım riski yüzde ${rec.probXwExceed}` : ''}.`
+        );
+        if (rec.probXwExceed >= 35 && statusTone === 'ok') statusTone = 'warn';
+      } else {
+        analysisParts.push(
+          `<strong>Uyarı:</strong> Seçili limitler (${esc(state.limits.label)}) için uygun pist yok.`
+        );
+        analysisSpeechParts.push(
+          `Uyarı. Seçili uçak limitleri için uygun pist bulunamadı.`
+        );
+        statusTone = 'alert';
+      }
+    } else if (b.runways.length > 0) {
+      analysisParts.push(`<strong>Uyarı:</strong> Seçili limitler için uygun pist bulunamadı.`);
+      analysisSpeechParts.push(`Uyarı. Seçili limitler için uygun pist bulunamadı.`);
+      statusTone = 'alert';
+    }
+
+    if (b.shear.riskLevel === 'YÜKSEK') {
+      analysisParts.push(`Rüzgar kesmesi riski <strong>yüksek</strong>.`);
+      analysisSpeechParts.push(`Rüzgar kesmesi riski yüksek.`);
+      statusTone = 'alert';
+    } else if (b.qnhTrend.dQnh !== null && b.qnhTrend.dQnh <= -2.5) {
+      if (statusTone === 'ok') statusTone = 'warn';
+    }
+
+    if (cat === 'IFR' || cat === 'LIFR') {
+      statusTone = statusTone === 'alert' ? 'alert' : 'warn';
+    }
+
+    const notamHighlights = [];
+    const notamSpeechParts = [];
+    const notamAnalysis = b.notam && b.notam.analysis ? b.notam.analysis : null;
+    if (notamAnalysis) {
+      const isSample = b.notam.sourceKind === 'sample';
+      const prefix = isSample ? 'Örnek ' : '';
+      if (notamAnalysis.closedRunways && notamAnalysis.closedRunways.length > 0) {
+        const rwys = notamAnalysis.closedRunways.join(', ');
+        notamHighlights.push(`${prefix}<strong>RWY ${esc(rwys)} kapalı</strong>`);
+        notamSpeechParts.push(`pist ${rwys} kapalı`);
+        statusTone = 'alert';
+      }
+      const keyItems = (notamAnalysis.highlights || [])
+        .filter((h) => h.categoryLabel !== 'Pist Kapalı')
+        .filter((h) => h.severity === 'critical' || h.severity === 'high' || h.severity === 'medium')
+        .slice(0, 3);
+      for (const h of keyItems) {
+        notamHighlights.push(`<strong>${esc(h.categoryLabel)}</strong> (${esc(h.id)})`);
+        notamSpeechParts.push(`${h.categoryLabel}: ${h.summary}`);
+        if (h.severity === 'critical') statusTone = 'alert';
+        else if (h.severity === 'high' && statusTone === 'ok') statusTone = 'warn';
+      }
+    }
+
+    let notamHtml = '';
+    let notamSpeech = '';
+    if (notamHighlights.length > 0) {
+      const cnt = notamAnalysis?.counts?.activeAtTarget ?? notamHighlights.length;
+      notamHtml = `${notamHighlights.join(' · ')} <span style="color:var(--text2);font-size:0.8rem">(${cnt} aktif)</span>`;
+      notamSpeech = `NOTAM özeti: ${notamSpeechParts.slice(0, 3).join('. ')}.`;
+    } else if (notamAnalysis && notamAnalysis.counts && notamAnalysis.counts.total > 0) {
+      notamHtml = `${notamAnalysis.counts.total} NOTAM incelendi; hedef saatte kritik kısıtlama tespit edilmedi.`;
+      notamSpeech = `Toplam ${notamAnalysis.counts.total} NOTAM incelendi, kritik kısıtlama görünmüyor.`;
+    } else if (b.notam?.api?.available === false && b.notam?.api?.error) {
+      notamHtml = `Canlı NOTAM alınamadı (${esc(b.notam.api.error)}).`;
+    }
+
+    if (b.datis.available) {
+      const activeRwys = [...new Set([...b.datis.arrRunways, ...b.datis.depRunways])];
+      if (activeRwys.length > 0) {
+        analysisParts.push(`D-ATIS aktif: <strong>${esc(activeRwys.join('/'))}</strong>.`);
+        analysisSpeechParts.push(`Canlı D-ATIS aktif pistleri ${activeRwys.join(' ve ')}.`);
+      }
+    }
+
+    const hm = b.backtest.models.hybrid;
+    if (hm) {
+      analysisParts.push(`Model güveni <strong>%${fc.confidence}</strong> (MAE ${hm.mae} kt · isabet %${hm.hitRate}).`);
+      analysisSpeechParts.push(`Model güveni yüzde ${fc.confidence}. Son doğrulamada ortalama hata ${hm.mae} knot, isabet oranı yüzde ${hm.hitRate}.`);
+    } else {
+      analysisParts.push(`Model güveni <strong>%${fc.confidence}</strong>.`);
+      analysisSpeechParts.push(`Model güveni yüzde ${fc.confidence}.`);
+    }
+
+    return {
+      forecastHtml: forecastParts.join(' '),
+      analysisHtml: analysisParts.join(' '),
+      notamHtml,
+      metarItems: metarEval.items,
+      speechText: `${forecastSpeechParts.join(' ')} ${metarEval.speechText} ${analysisSpeechParts.join(' ')} ${notamSpeech}`.trim(),
+      statusTone,
+      utcDisplay,
+    };
+  }
+
+  function updateSummaryAudioUI() {
+    const playBtn = document.getElementById('btnSummaryPlay');
+    const pauseBtn = document.getElementById('btnSummaryPause');
+    const rateBtn = document.getElementById('btnSummaryRate');
+    const statusEl = document.getElementById('execSummaryStatus');
+    if (!playBtn) return;
+
+    const isPlaying = speechState.status === 'playing';
+    const isPaused = speechState.status === 'paused';
+    const isActive = isPlaying || isPaused;
+
+    if (!speechState.supported) {
+      playBtn.disabled = true;
+      playBtn.setAttribute('aria-pressed', 'false');
+      playBtn.innerHTML = '🔇 Sesli Okuma Desteklenmiyor';
+      if (pauseBtn) pauseBtn.style.display = 'none';
+      if (rateBtn) rateBtn.style.display = 'none';
+      if (statusEl) statusEl.textContent = 'Bu tarayıcı yerleşik sesli okuma özelliğini desteklemiyor.';
+      return;
+    }
+
+    playBtn.disabled = false;
+    playBtn.classList.toggle('is-playing', isActive);
+    playBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    playBtn.setAttribute('aria-label', isActive ? 'Sesli özeti durdur' : 'Kısa özeti sesli oynat');
+    playBtn.innerHTML = isActive
+      ? `<span class="eq-bars${isPaused ? ' is-paused' : ''}" aria-hidden="true"><span></span><span></span><span></span></span> ⏹ Durdur`
+      : '▶️ Sesli Oynat';
+
+    if (pauseBtn) {
+      pauseBtn.style.display = isActive ? 'inline-flex' : 'none';
+      pauseBtn.setAttribute('aria-label', isPaused ? 'Sesli özete devam et' : 'Sesli özeti duraklat');
+      pauseBtn.innerHTML = isPaused ? '▶️ Devam' : '⏸ Duraklat';
+    }
+
+    if (rateBtn) {
+      rateBtn.textContent = `${speechState.rate.toFixed(2).replace(/\.00$/, '')}×`;
+    }
+
+    if (statusEl) {
+      if (speechState.errorMsg) statusEl.textContent = speechState.errorMsg;
+      else if (isPlaying) statusEl.textContent = 'Sesli özet oynatılıyor…';
+      else if (isPaused) statusEl.textContent = 'Sesli özet duraklatıldı.';
+      else statusEl.textContent = '';
+    }
+  }
+
+  function stopSummarySpeech(opts = {}) {
+    if (!speechState.supported) return;
+    speechState.utterance = null;
+    speechState.status = 'idle';
+    speechState.icao = null;
+    if (!opts.keepError) speechState.errorMsg = '';
+    try {
+      window.speechSynthesis.cancel();
+    } catch { /* ignore */ }
+    updateSummaryAudioUI();
+  }
+
+  function playSummarySpeech(b) {
+    if (!b) return;
+    if (!speechState.supported) {
+      showToast('Bu tarayıcı sesli okuma özelliğini desteklemiyor.');
+      return;
+    }
+
+    stopSummarySpeech();
+    const { speechText } = buildExecutiveSummary(b);
+    const utt = new SpeechSynthesisUtterance(speechText);
+    const trVoice = pickTurkishVoice();
+    if (trVoice) {
+      utt.voice = trVoice;
+      utt.lang = trVoice.lang;
+    } else {
+      utt.lang = 'tr-TR';
+    }
+    utt.rate = speechState.rate;
+    utt.pitch = 1.0;
+
+    utt.onstart = () => {
+      if (speechState.utterance !== utt) return;
+      speechState.status = 'playing';
+      speechState.errorMsg = '';
+      updateSummaryAudioUI();
+    };
+    utt.onpause = () => {
+      if (speechState.utterance !== utt) return;
+      speechState.status = 'paused';
+      updateSummaryAudioUI();
+    };
+    utt.onresume = () => {
+      if (speechState.utterance !== utt) return;
+      speechState.status = 'playing';
+      updateSummaryAudioUI();
+    };
+    utt.onend = () => {
+      if (speechState.utterance !== utt) return;
+      speechState.utterance = null;
+      speechState.status = 'idle';
+      speechState.icao = null;
+      updateSummaryAudioUI();
+    };
+    utt.onerror = (ev) => {
+      if (speechState.utterance !== utt) return;
+      const err = ev?.error;
+      speechState.utterance = null;
+      speechState.status = 'idle';
+      speechState.icao = null;
+      speechState.errorMsg = (err && err !== 'canceled' && err !== 'interrupted')
+        ? 'Sesli oynatma başlatılamadı.'
+        : '';
+      updateSummaryAudioUI();
+    };
+
+    speechState.utterance = utt;
+    speechState.icao = b.icao;
+    speechState.status = 'playing';
+    speechState.errorMsg = '';
+    updateSummaryAudioUI();
+
+    try {
+      window.speechSynthesis.speak(utt);
+    } catch {
+      stopSummarySpeech({ keepError: true });
+      speechState.errorMsg = 'Sesli oynatma başlatılamadı.';
+      updateSummaryAudioUI();
+    }
+  }
+
+  function renderExecutiveSummary(b) {
+    const box = document.getElementById('executiveSummaryBox');
+    if (!box) return;
+    if (speechState.icao && speechState.icao !== b.icao) {
+      stopSummarySpeech();
+    }
+    const summary = buildExecutiveSummary(b);
+    const toneCls = summary.statusTone === 'alert' ? ' tone-alert' : summary.statusTone === 'warn' ? ' tone-warn' : '';
+    const scoreTone = b.opScore >= 75 ? 'tag-calm' : b.opScore >= 50 ? 'tag-moderate' : 'tag-severe';
+
+    const metarGridHtml = summary.metarItems
+      .map((item) => `
+        <div class="exec-metar-tile tone-${esc(item.tone)}">
+          <div class="exec-metar-label">${item.icon} ${esc(item.label)}</div>
+          <div class="exec-metar-value">${esc(item.value)}</div>
+          <div class="exec-metar-note">${esc(item.note)}</div>
+        </div>`)
+      .join('');
+
+    box.innerHTML = `
+      <section class="exec-summary-card${toneCls}" aria-label="Kısa tahmin ve analiz özeti">
+        <div class="exec-summary-header">
+          <div class="exec-summary-title">
+            <h2>📝 Kısa Özet</h2>
+            <span class="exec-summary-meta">${esc(b.icao)} · ${esc(summary.utcDisplay)}</span>
+            <span class="tag ${scoreTone}">Uygunluk ${b.opScore}/100</span>
+          </div>
+          <div class="exec-summary-audio">
+            <button type="button" class="btn-audio-play" id="btnSummaryPlay" aria-pressed="false" aria-label="Kısa özeti sesli oynat">▶️ Sesli Oynat</button>
+            <button type="button" class="btn-audio-sec" id="btnSummaryPause" style="display:none" aria-label="Sesli özeti duraklat">⏸ Duraklat</button>
+            <button type="button" class="btn-audio-sec" id="btnSummaryRate" title="Okuma hızını değiştir" aria-label="Okuma hızı">${speechState.rate.toFixed(2).replace(/\.00$/, '')}×</button>
+          </div>
+        </div>
+        <div class="exec-metar-grid" aria-label="METAR tabanlı meteorolojik değerlendirme">
+          ${metarGridHtml}
+        </div>
+        <div class="exec-summary-body">
+          <div class="exec-summary-line">
+            <span class="exec-summary-pill pill-forecast">Tahmin</span>
+            <span class="exec-summary-text">${summary.forecastHtml}</span>
+          </div>
+          <div class="exec-summary-line">
+            <span class="exec-summary-pill pill-analysis">Analiz</span>
+            <span class="exec-summary-text">${summary.analysisHtml}</span>
+          </div>
+          ${summary.notamHtml ? `
+          <div class="exec-summary-line">
+            <span class="exec-summary-pill pill-notam">NOTAM</span>
+            <span class="exec-summary-text">${summary.notamHtml}</span>
+          </div>` : ''}
+        </div>
+        <div class="exec-summary-status" id="execSummaryStatus" role="status" aria-live="polite"></div>
+      </section>`;
+
+    updateSummaryAudioUI();
   }
 
   function renderOperationalAlerts(b) {
@@ -2114,9 +2655,10 @@
     if (time && /^\d{2}:\d{2}$/.test(time)) {
       document.getElementById('timeInput').value = time;
     } else {
-      // Varsayılan olarak şu an + 1 saat UTC
-      const nextH = new Date(Date.now() + 3600000);
-      document.getElementById('timeInput').value = `${String(nextH.getUTCHours()).padStart(2, '0')}:00`;
+      // Varsayılan olarak mevcut UTC saati
+      const now = new Date();
+      document.getElementById('timeInput').value =
+        `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
     }
 
     if (alt) document.getElementById('altInput').value = alt;
@@ -2226,6 +2768,7 @@
           analysis: Engine.parseAndAnalyzeNotams(text, b.icao, b.targetDate),
         };
         state.notamFilter = 'all';
+        renderExecutiveSummary(b);
         renderOperationalAlerts(b);
         renderNotamCard(b);
         showToast(`📋 ${b.notam.analysis.counts.total} NOTAM analiz edildi.`);
@@ -2243,6 +2786,7 @@
           analysis: Engine.parseAndAnalyzeNotams(sampleText, b.icao, b.targetDate),
         };
         state.notamFilter = 'all';
+        renderExecutiveSummary(b);
         renderOperationalAlerts(b);
         renderNotamCard(b);
         showToast(`🧪 ${b.icao} için örnek NOTAM verisi yüklendi.`);
@@ -2259,6 +2803,7 @@
           analysis: null,
         };
         state.notamFilter = 'all';
+        renderExecutiveSummary(b);
         renderOperationalAlerts(b);
         renderNotamCard(b);
         showToast(`🗑️ ${b.icao} NOTAM verisi temizlendi.`);
@@ -2322,9 +2867,42 @@
       }
     });
 
+    document.getElementById('executiveSummaryBox').addEventListener('click', (e) => {
+      const b = getActiveBundle();
+      if (!b) return;
+      if (e.target.closest('#btnSummaryPlay')) {
+        if (speechState.status === 'idle') playSummarySpeech(b);
+        else stopSummarySpeech();
+      } else if (e.target.closest('#btnSummaryPause')) {
+        if (!speechState.supported) return;
+        try {
+          if (speechState.status === 'paused') {
+            window.speechSynthesis.resume();
+            speechState.status = 'playing';
+          } else if (speechState.status === 'playing') {
+            window.speechSynthesis.pause();
+            speechState.status = 'paused';
+          }
+          updateSummaryAudioUI();
+        } catch { /* ignore */ }
+      } else if (e.target.closest('#btnSummaryRate')) {
+        const rates = [1.0, 1.25, 1.5];
+        const idx = rates.indexOf(speechState.rate);
+        speechState.rate = rates[(idx + 1) % rates.length];
+        if (speechState.status !== 'idle') {
+          playSummarySpeech(b);
+        } else {
+          updateSummaryAudioUI();
+        }
+      }
+    });
+
     document.getElementById('btnShareLink').addEventListener('click', () => updateUrlParams(true));
     document.getElementById('btnCopyBriefing').addEventListener('click', copyBriefingText);
     document.getElementById('btnPrintPdf').addEventListener('click', () => window.print());
+
+    window.addEventListener('pagehide', () => stopSummarySpeech());
+    window.addEventListener('beforeunload', () => stopSummarySpeech());
 
     window.addEventListener('resize', () => {
       const b = getActiveBundle();

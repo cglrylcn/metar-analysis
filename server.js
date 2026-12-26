@@ -3,6 +3,26 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
+// Hafif .env yükleyici (bağımlılıksız, mevcut ortam değişkenlerini ezmez)
+(function loadEnvFile() {
+  try {
+    const envPath = path.join(__dirname, '.env');
+    if (!fs.existsSync(envPath)) return;
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      const val = line.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch { /* ignore */ }
+})();
+
 const PORT = process.env.PORT || 8787;
 const DIR = __dirname;
 
@@ -710,6 +730,7 @@ async function handleNotam(urlObj, res) {
   }
 
   const configuredProviders = [];
+  if (process.env.SKYLINK_API_KEY) configuredProviders.push('SkyLink');
   if (process.env.AVWX_API_TOKEN) configuredProviders.push('AVWX');
   if (process.env.NOTAMIFY_API_KEY) configuredProviders.push('Notamify');
   if (process.env.AUTOROUTER_TOKEN) configuredProviders.push('Autorouter');
@@ -719,6 +740,41 @@ async function handleNotam(urlObj, res) {
   let source = null;
   let rawTexts = [];
   let lastError = null;
+
+  // 0) SkyLink API (SKYLINK_API_KEY tanımlıysa)
+  if (rawTexts.length === 0 && process.env.SKYLINK_API_KEY) {
+    try {
+      const r = await fetchUpstream(`https://data.skylinkapi.com/v3.1/notams/${airport}`, {
+        timeout: 8000,
+        headers: { 'x-api-key': process.env.SKYLINK_API_KEY, Accept: 'application/json' },
+      });
+      if (r.statusCode === 200) {
+        const data = JSON.parse(r.body);
+        const list = Array.isArray(data?.notams) ? data.notams : (Array.isArray(data) ? data : []);
+        const texts = list
+          .map((x) => {
+            if (x?.raw) return x.raw;
+            if (!x?.body) return '';
+            const head = [x.notam_id ? `${x.notam_id} NOTAM${x.type || 'N'}` : ''].filter(Boolean).join(' ');
+            const meta = [
+              x.location ? `A) ${x.location}` : `A) ${airport}`,
+              x.effective ? `B) ${x.effective}` : '',
+              x.expiration ? `C) ${x.expiration}` : '',
+            ].filter(Boolean).join(' ');
+            return [head, meta, `E) ${x.body}`].filter(Boolean).join('\n');
+          })
+          .filter(Boolean);
+        if (texts.length > 0) {
+          rawTexts = texts;
+          source = 'SkyLink Canlı NOTAM API';
+        }
+      } else {
+        lastError = `SkyLink HTTP ${r.statusCode}`;
+      }
+    } catch (e) {
+      lastError = `SkyLink: ${e.message}`;
+    }
+  }
 
   // 1) AVWX API (AVWX_API_TOKEN tanımlıysa)
   if (rawTexts.length === 0 && process.env.AVWX_API_TOKEN) {
@@ -735,6 +791,16 @@ async function handleNotam(urlObj, res) {
           rawTexts = texts;
           source = 'AVWX Canlı NOTAM API';
         }
+      } else if (r.statusCode === 403) {
+        let msg = 'AVWX HTTP 403';
+        try {
+          const errData = JSON.parse(r.body);
+          const detail = errData?.meta?.validation_error || errData?.error || '';
+          if (/enterprise|plan/i.test(detail)) {
+            msg = 'AVWX NOTAM uç noktası Enterprise planı gerektiriyor (mevcut plan: free)';
+          }
+        } catch { /* ignore */ }
+        lastError = msg;
       } else {
         lastError = `AVWX HTTP ${r.statusCode}`;
       }

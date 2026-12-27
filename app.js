@@ -943,16 +943,52 @@
       statusTone = statusTone === 'alert' ? 'alert' : 'warn';
     }
 
+    function formatRunwayForSpeech(rwy) {
+      const digits = {
+        '0': 'sıfır', '1': 'bir', '2': 'iki', '3': 'üç', '4': 'dört',
+        '5': 'beş', '6': 'altı', '7': 'yedi', '8': 'sekiz', '9': 'dokuz',
+      };
+      const sides = { L: 'sol', R: 'sağ', C: 'merkez' };
+      const cleaned = String(rwy || '').toUpperCase().replace(/^RWY\s*/i, '').trim();
+      const m = cleaned.match(/^(\d{2})([LRC])?$/);
+      if (!m) return cleaned;
+      const numWords = m[1].split('').map((d) => digits[d] || d).join(' ');
+      return m[2] ? `${numWords} ${sides[m[2]] || m[2]}` : numWords;
+    }
+
+    function normalizeRunwaysInSpeech(text) {
+      return String(text || '')
+        // RWY 34L / RWY34L / RWY 16L/34R
+        .replace(/\bRWY\s*(\d{2}[LRC]?)(?:\s*\/\s*(\d{2}[LRC]?))?/gi, (_, r1, r2) => {
+          const p1 = formatRunwayForSpeech(r1);
+          return r2 ? `pist ${p1} ve ${formatRunwayForSpeech(r2)}` : `pist ${p1}`;
+        })
+        // pist 34L / pisti 34L / pist 16L/34R
+        .replace(/\b(pisti?|pist)\s*(\d{2}[LRC]?)(?:\s*\/\s*(\d{2}[LRC]?))?/gi, (_, word, r1, r2) => {
+          const p1 = formatRunwayForSpeech(r1);
+          return r2 ? `${word} ${p1} ve ${formatRunwayForSpeech(r2)}` : `${word} ${p1}`;
+        })
+        // Tek başına geçen pist çiftleri: 17R/35L, 16L/34R, 09/27
+        .replace(/(?<![\d/])\b([0-3]\d)([LRC])?\s*\/\s*([0-3]\d)([LRC])?\b(?![\d/])/gi, (match, n1, s1, n2, s2) => {
+          const a = parseInt(n1, 10);
+          const b = parseInt(n2, 10);
+          const isValidRwyPair = a >= 1 && a <= 36 && b >= 1 && b <= 36 && (Math.abs(a - b) === 18 || s1 || s2);
+          if (!isValidRwyPair) return match;
+          return `${formatRunwayForSpeech(n1 + (s1 || ''))} ve ${formatRunwayForSpeech(n2 + (s2 || ''))}`;
+        });
+    }
+
     const notamHighlights = [];
-    const notamSpeechParts = [];
+    const criticalNotamSpeechParts = [];
     const notamAnalysis = b.notam && b.notam.analysis ? b.notam.analysis : null;
     if (notamAnalysis) {
       const isSample = b.notam.sourceKind === 'sample';
       const prefix = isSample ? 'Örnek ' : '';
       if (notamAnalysis.closedRunways && notamAnalysis.closedRunways.length > 0) {
         const rwys = notamAnalysis.closedRunways.join(', ');
+        const rwysSpeech = notamAnalysis.closedRunways.map(formatRunwayForSpeech).join(', ');
         notamHighlights.push(`${prefix}<strong>RWY ${esc(rwys)} kapalı</strong>`);
-        notamSpeechParts.push(`pist ${rwys} kapalı`);
+        criticalNotamSpeechParts.push(`pist ${rwysSpeech} kapalı`);
         statusTone = 'alert';
       }
       const keyItems = (notamAnalysis.highlights || [])
@@ -961,9 +997,22 @@
         .slice(0, 3);
       for (const h of keyItems) {
         notamHighlights.push(`<strong>${esc(h.categoryLabel)}</strong> (${esc(h.id)})`);
-        notamSpeechParts.push(`${h.categoryLabel}: ${h.summary}`);
-        if (h.severity === 'critical') statusTone = 'alert';
-        else if (h.severity === 'high' && statusTone === 'ok') statusTone = 'warn';
+        if (h.severity === 'critical') {
+          criticalNotamSpeechParts.push(`${h.categoryLabel}: ${h.summary}`);
+          statusTone = 'alert';
+        } else if (h.severity === 'high' && statusTone === 'ok') {
+          statusTone = 'warn';
+        }
+      }
+      // Ayrıca ilk 3 dışındaki kritik NOTAM'ları da sesli okumaya dahil et
+      const extraCriticals = (notamAnalysis.highlights || [])
+        .filter((h) => h.categoryLabel !== 'Pist Kapalı' && h.severity === 'critical')
+        .slice(0, 5);
+      for (const h of extraCriticals) {
+        const line = `${h.categoryLabel}: ${h.summary}`;
+        if (!criticalNotamSpeechParts.includes(line)) {
+          criticalNotamSpeechParts.push(line);
+        }
       }
     }
 
@@ -972,19 +1021,39 @@
     if (notamHighlights.length > 0) {
       const cnt = notamAnalysis?.counts?.activeAtTarget ?? notamHighlights.length;
       notamHtml = `${notamHighlights.join(' · ')} <span style="color:var(--text2);font-size:0.8rem">(${cnt} aktif)</span>`;
-      notamSpeech = `NOTAM özeti: ${notamSpeechParts.slice(0, 3).join('. ')}.`;
     } else if (notamAnalysis && notamAnalysis.counts && notamAnalysis.counts.total > 0) {
       notamHtml = `${notamAnalysis.counts.total} NOTAM incelendi; hedef saatte kritik kısıtlama tespit edilmedi.`;
-      notamSpeech = `Toplam ${notamAnalysis.counts.total} NOTAM incelendi, kritik kısıtlama görünmüyor.`;
     } else if (b.notam?.api?.available === false && b.notam?.api?.error) {
       notamHtml = `Canlı NOTAM alınamadı (${esc(b.notam.api.error)}).`;
     }
+    if (notamHtml) {
+      const targetAnchor = notamAnalysis?.highlights?.length > 0 ? '#notamHighlightsCard' : '#notamCard';
+      notamHtml += ` <a href="${targetAnchor}" class="exec-notam-jump">NOTAM'lara git →</a>`;
+    }
 
+    if (criticalNotamSpeechParts.length > 0) {
+      notamSpeech = `Kritik NOTAM'lar: ${criticalNotamSpeechParts.slice(0, 4).join('. ')}.`;
+    } else if (notamAnalysis && notamAnalysis.counts && notamAnalysis.counts.total > 0) {
+      notamSpeech = 'Kritik NOTAM yok.';
+    }
+
+    let activeRunwaysSpeech = '';
     if (b.datis.available) {
-      const activeRwys = [...new Set([...b.datis.arrRunways, ...b.datis.depRunways])];
-      if (activeRwys.length > 0) {
-        analysisParts.push(`D-ATIS aktif: <strong>${esc(activeRwys.join('/'))}</strong>.`);
-        analysisSpeechParts.push(`Canlı D-ATIS aktif pistleri ${activeRwys.join(' ve ')}.`);
+      const arrRwys = [...new Set(b.datis.arrRunways || [])];
+      const depRwys = [...new Set(b.datis.depRunways || [])];
+      const datisParts = [];
+      const datisSpeechParts = [];
+      if (arrRwys.length > 0) {
+        datisParts.push(`Landing: <strong>${esc(arrRwys.join('/'))}</strong>`);
+        datisSpeechParts.push(`Landing pist ${arrRwys.map(formatRunwayForSpeech).join(' ve ')}`);
+      }
+      if (depRwys.length > 0) {
+        datisParts.push(`Departure: <strong>${esc(depRwys.join('/'))}</strong>`);
+        datisSpeechParts.push(`Departure pist ${depRwys.map(formatRunwayForSpeech).join(' ve ')}`);
+      }
+      if (datisParts.length > 0) {
+        analysisParts.push(`D-ATIS aktif — ${datisParts.join(' · ')}.`);
+        activeRunwaysSpeech = `Aktif pistler: ${datisSpeechParts.join(', ')}.`;
       }
     }
 
@@ -1002,7 +1071,7 @@
       analysisHtml: analysisParts.join(' '),
       notamHtml,
       metarItems: metarEval.items,
-      speechText: `${forecastSpeechParts.join(' ')} ${metarEval.speechText} ${analysisSpeechParts.join(' ')} ${notamSpeech}`.trim(),
+      speechText: normalizeRunwaysInSpeech(`${forecastSpeechParts.join(' ')} ${activeRunwaysSpeech} ${notamSpeech}`).trim(),
       statusTone,
       utcDisplay,
     };
@@ -1286,7 +1355,12 @@
   // ── NOTAM Analizi & Öne Çıkan Noktalar Kartı ──
   function renderNotamCard(b) {
     const card = document.getElementById('notamCard');
+    const highlightsCard = document.getElementById('notamHighlightsCard');
     if (!card) return;
+    if (highlightsCard) {
+      highlightsCard.style.display = 'none';
+      highlightsCard.innerHTML = '';
+    }
     const nState = b.notam || { api: { portals: [] }, rawText: '', sourceKind: 'none', sourceLabel: '', analysis: null };
     const analysis = nState.analysis;
     const portals = (nState.api && Array.isArray(nState.api.portals)) ? nState.api.portals : [];
@@ -1325,10 +1399,13 @@
           <div class="notam-stat"><div class="ns-label">İptal (NOTAMC)</div><div class="ns-val">${c.cancelled}</div></div>
         </div>`;
 
-      const highlightsHtml = analysis.highlights.length > 0
+      const highlightsInner = analysis.highlights.length > 0
         ? `
-          <div class="notam-highlights">
-            <div class="notam-highlights-title">🚨 ${esc(b.icao)} İçin Dikkat Çeken Önemli Noktalar</div>
+          <div class="notam-highlights" style="margin:0">
+            <div class="notam-highlights-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span>🚨 ${esc(b.icao)} İçin Dikkat Çeken Önemli Noktalar</span>
+              <a href="#notamCard" class="exec-notam-jump">Tüm NOTAM detayları (${c.total}) →</a>
+            </div>
             <ul class="notam-highlight-list">
               ${analysis.highlights.map((h) => `
                 <li class="notam-highlight-item">
@@ -1340,6 +1417,15 @@
                 </li>`).join('')}
             </ul>
           </div>`
+        : '';
+
+      if (highlightsCard && highlightsInner) {
+        highlightsCard.innerHTML = highlightsInner;
+        highlightsCard.style.display = '';
+      }
+
+      const highlightsHtml = analysis.highlights.length > 0
+        ? (!highlightsCard ? highlightsInner : '')
         : `<div class="notam-note">✅ Çözümlenen NOTAM'larda hedef saatte kritik veya yüksek öncelikli kısıtlama tespit edilmedi.</div>`;
 
       const filterBtns = [
@@ -1377,9 +1463,16 @@
         : `<div class="notam-note">Bu filtreye uyan NOTAM bulunamadı.</div>`;
 
       bodyHtml = statsHtml + highlightsHtml + `
-        <div class="notam-filter-bar" role="group" aria-label="NOTAM öncelik filtresi">
-          ${filterBtns.map((f) => `<button type="button" class="notam-filter-btn ${filter === f.id ? 'active' : ''}" data-notam-filter="${f.id}">${esc(f.label)}</button>`).join('')}
-        </div>` + listHtml;
+        <details class="notam-all-details" ${filter !== 'all' ? 'open' : ''}>
+          <summary class="notam-all-summary">
+            <span>📋 Tüm NOTAM listesini göster (${c.total} kayıt · ${c.activeAtTarget} aktif)</span>
+            <span class="summary-chevron">▼</span>
+          </summary>
+          <div class="notam-filter-bar" role="group" aria-label="NOTAM öncelik filtresi">
+            ${filterBtns.map((f) => `<button type="button" class="notam-filter-btn ${filter === f.id ? 'active' : ''}" data-notam-filter="${f.id}">${esc(f.label)}</button>`).join('')}
+          </div>
+          ${listHtml}
+        </details>`;
     }
 
     const portalLinksHtml = portals.length > 0

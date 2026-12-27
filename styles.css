@@ -1341,6 +1341,49 @@ footer { text-align: center; padding: 24px 0; color: var(--text2); font-size: 0.
   flex: 1 1 260px;
   color: #e2e8f0;
 }
+.exec-notam-jump {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.exec-notam-jump:hover {
+  text-decoration: underline;
+}
+.notam-all-details {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.notam-all-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  user-select: none;
+}
+.notam-all-summary::-webkit-details-marker { display: none; }
+.notam-all-summary:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+.notam-all-details[open] .notam-all-summary {
+  margin-bottom: 10px;
+}
+.notam-all-details[open] .notam-all-summary .summary-chevron {
+  transform: rotate(180deg);
+}
 .exec-summary-status {
   font-size: 0.74rem;
   color: var(--text2);

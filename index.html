@@ -106,11 +106,11 @@
     <!-- Canlı D-ATIS Kartı -->
     <div class="card" id="datisCard"></div>
 
-    <!-- NOTAM Analizi & Dikkat Çeken Noktalar Kartı -->
-    <div class="card" id="notamCard"></div>
-
     <!-- 3'lü Hibrit Tahmin & %80 Belirsizlik Bandı -->
     <div class="forecast-box" id="forecastCard"></div>
+
+    <!-- NOTAM Dikkat Çeken Önemli Noktalar (Özet) -->
+    <div class="card" id="notamHighlightsCard" style="display:none"></div>
 
     <!-- Görüş, Tavan, Hadise, Yoğunluk İrtifası, Wind Shear & Topografya Özeti -->
     <div class="card" id="meteoOpsCard"></div>
@@ -173,6 +173,9 @@
       </summary>
       <div tabindex="0" role="region" aria-label="Son 72 saatlik METAR tablosu" class="table-scroll" id="metarTableContainer"></div>
     </details>
+
+    <!-- NOTAM Analizi & Dikkat Çeken Noktalar Kartı -->
+    <div class="card" id="notamCard"></div>
   </div>
   </div>
 
